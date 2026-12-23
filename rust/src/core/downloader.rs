@@ -1,13 +1,12 @@
 use crate::core::db::Database;
-use crate::core::models::{AppSettings, DownloadTask, MediaKind, TaskEvent, TaskStatus};
+use crate::core::models::{now_millis, AppSettings, DownloadTask, MediaKind, TaskEvent, TaskStatus};
 use crate::core::parser::{extract_tweet_id, extract_x_url, resolve_and_parse};
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
-use once_cell::sync::OnceCell;
 use reqwest::{Client, Proxy};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
@@ -16,7 +15,7 @@ use uuid::Uuid;
 
 pub type NativeEventListener = Box<dyn Fn(TaskEvent) + Send + Sync + 'static>;
 
-static CORE_INSTANCE: OnceCell<Arc<AppCore>> = OnceCell::new();
+static CORE_INSTANCE: OnceLock<Arc<AppCore>> = OnceLock::new();
 
 pub struct AppCore {
     runtime: Runtime,
@@ -43,12 +42,14 @@ impl AppCore {
         let pictures_path = PathBuf::from(&pictures_dir);
         std::fs::create_dir_all(&data_path).ok();
         std::fs::create_dir_all(data_path.join("thumbs")).ok();
-        // Clean up stale staging .part files from prior interrupted runs
+        // Clean up stale staging artifacts from prior interrupted runs
         let staging_dir = data_path.join("staging");
         if let Ok(entries) = std::fs::read_dir(&staging_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("part") {
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path).ok();
+                } else if path.extension().and_then(|s| s.to_str()) == Some("part") {
                     std::fs::remove_file(path).ok();
                 }
             }
@@ -103,7 +104,12 @@ impl AppCore {
     }
 
     fn get_client(&self, settings: &AppSettings) -> Result<Client> {
-        let proxy_key = settings.proxy_url.trim().to_string();
+        let raw_proxy = settings.proxy_url.trim();
+        let proxy_key = if raw_proxy.is_empty() || raw_proxy.contains("://") {
+            raw_proxy.to_string()
+        } else {
+            format!("http://{raw_proxy}")
+        };
         if let Some((cached_key, client)) = self.client_cache.lock().unwrap().as_ref() {
             if cached_key == &proxy_key {
                 return Ok(client.clone());
@@ -165,7 +171,7 @@ impl AppCore {
             }
         }
 
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = now_millis();
         let task_id = Uuid::new_v4().to_string();
         let task = DownloadTask {
             id: task_id.clone(),
@@ -218,13 +224,19 @@ impl AppCore {
             .db
             .get_task(&task_id)?
             .ok_or_else(|| anyhow!("找不到任务: {task_id}"))?;
+        if matches!(
+            TaskStatus::from_db(&task.status),
+            TaskStatus::Queued | TaskStatus::Parsing | TaskStatus::Downloading
+        ) {
+            return Ok(());
+        }
         task.status = TaskStatus::Queued.as_str().to_string();
         task.error_message.clear();
         task.retries = 0;
         task.progress = 0.0;
         task.bytes_downloaded = 0;
         task.speed_bps = 0;
-        task.updated_at = chrono::Utc::now().timestamp_millis();
+        task.updated_at = now_millis();
         self.db.upsert_task(&task)?;
         self.emit(TaskEvent {
             task_id: task.id.clone(),
@@ -262,12 +274,12 @@ impl AppCore {
         }
         if let Ok(Some(mut task)) = self.db.get_task(task_id) {
             if matches!(
-                TaskStatus::from_str(&task.status),
+                TaskStatus::from_db(&task.status),
                 TaskStatus::Queued | TaskStatus::Parsing | TaskStatus::Downloading
             ) {
                 task.status = TaskStatus::Cancelled.as_str().to_string();
                 task.speed_bps = 0;
-                task.updated_at = chrono::Utc::now().timestamp_millis();
+                task.updated_at = now_millis();
                 self.db.upsert_task(&task).ok();
                 self.emit(TaskEvent {
                     task_id: task.id.clone(),
@@ -290,21 +302,38 @@ impl AppCore {
     pub fn delete_task(&self, task_id: &str, delete_file: bool) -> Result<()> {
         self.cancel_task(task_id).ok();
         if let Some(removed) = self.db.delete_task(task_id)? {
-            if delete_file && !removed.file_path.is_empty() {
+            if delete_file && !removed.file_path.is_empty() && !removed.file_path.starts_with("content://") {
                 std::fs::remove_file(&removed.file_path).ok();
             }
             if !removed.local_thumb_path.is_empty() {
                 std::fs::remove_file(&removed.local_thumb_path).ok();
             }
         }
+        let task_staging = self.data_dir.join("staging").join(task_id);
+        if task_staging.is_dir() {
+            std::fs::remove_dir_all(task_staging).ok();
+        }
         Ok(())
     }
 
     pub fn update_task_file_path(&self, task_id: &str, file_path: String) {
         if let Ok(Some(mut task)) = self.db.get_task(task_id) {
-            task.file_path = file_path;
-            task.updated_at = chrono::Utc::now().timestamp_millis();
+            task.file_path = file_path.clone();
+            task.updated_at = now_millis();
             self.db.upsert_task(&task).ok();
+            self.emit(TaskEvent {
+                task_id: task.id,
+                status: "updated".to_string(),
+                progress: task.progress,
+                bytes_downloaded: task.bytes_downloaded,
+                bytes_total: task.bytes_total,
+                speed_bps: 0,
+                title: String::new(),
+                message: String::new(),
+                file_path,
+                media_kind: task.media_kind,
+                should_scan_media: false,
+            });
         }
     }
 
@@ -325,14 +354,14 @@ impl AppCore {
             _ => return,
         };
 
-        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
         self.cancel_tokens
             .lock()
             .unwrap()
             .insert(task_id.clone(), cancel_tx);
 
         task.status = TaskStatus::Parsing.as_str().to_string();
-        task.updated_at = chrono::Utc::now().timestamp_millis();
+        task.updated_at = now_millis();
         self.db.upsert_task(&task).ok();
         self.emit(TaskEvent {
             task_id: task.id.clone(),
@@ -357,7 +386,15 @@ impl AppCore {
             }
         };
 
-        let (canonical_url, parsed) = match resolve_and_parse(&client, &task.source_url, &settings).await {
+        let parse_res = tokio::select! {
+            res = resolve_and_parse(&client, &task.source_url, &settings) => res,
+            _ = cancel_rx.changed() => {
+                self.cancel_tokens.lock().unwrap().remove(&task_id);
+                return;
+            }
+        };
+
+        let (canonical_url, parsed) = match parse_res {
             Ok(res) => res,
             Err(e) => {
                 if *cancel_rx.borrow() {
@@ -382,7 +419,7 @@ impl AppCore {
                     self.db.delete_task(&task_id).ok();
                     self.cancel_tokens.lock().unwrap().remove(&task_id);
                     self.emit(TaskEvent {
-                        task_id: done.id.clone(),
+                        task_id: task_id.clone(),
                         status: TaskStatus::Skipped.as_str().to_string(),
                         progress: 1.0,
                         bytes_downloaded: done.bytes_downloaded,
@@ -404,7 +441,7 @@ impl AppCore {
 
         // First media reuses the original task row; extras spawn sibling tasks
         let mut download_ids = Vec::with_capacity(total);
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = now_millis();
 
         for (idx, media) in parsed.media.into_iter().enumerate() {
             let item_index = (idx + 1) as i32;
@@ -444,7 +481,7 @@ impl AppCore {
                     thumb_url: media.thumb_url,
                     local_thumb_path: String::new(),
                     file_path,
-                    file_name,
+                    file_name: file_name.clone(),
                     status: TaskStatus::Queued.as_str().to_string(),
                     progress: 0.0,
                     bytes_downloaded: 0,
@@ -456,6 +493,19 @@ impl AppCore {
                     updated_at: now + idx as i64,
                 };
                 self.db.upsert_task(&extra_task).ok();
+                self.emit(TaskEvent {
+                    task_id: extra_id.clone(),
+                    status: TaskStatus::Queued.as_str().to_string(),
+                    progress: 0.0,
+                    bytes_downloaded: 0,
+                    bytes_total: 0,
+                    speed_bps: 0,
+                    title: format!("@{} 已加入队列", parsed.author),
+                    message: file_name,
+                    file_path: String::new(),
+                    media_kind: extra_task.media_kind,
+                    should_scan_media: false,
+                });
                 download_ids.push(extra_id);
             }
         }
@@ -508,7 +558,7 @@ impl AppCore {
         max_concurrent: usize,
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> bool {
-        let cap = max_concurrent.max(1).min(8);
+        let cap = max_concurrent.clamp(1, 8);
         loop {
             if *cancel_rx.borrow() {
                 return false;
@@ -557,7 +607,7 @@ impl AppCore {
             task.status = TaskStatus::Downloading.as_str().to_string();
             task.retries = (attempt - 1) as i32;
             task.error_message.clear();
-            task.updated_at = chrono::Utc::now().timestamp_millis();
+            task.updated_at = now_millis();
             self.db.upsert_task(&task).ok();
 
             match self.stream_to_file(&client, &mut task, cancel_rx).await {
@@ -574,7 +624,7 @@ impl AppCore {
                     task.status = TaskStatus::Completed.as_str().to_string();
                     task.progress = 1.0;
                     task.speed_bps = 0;
-                    task.updated_at = chrono::Utc::now().timestamp_millis();
+                    task.updated_at = now_millis();
                     self.db.upsert_task(&task).ok();
                     self.emit(TaskEvent {
                         task_id: task.id.clone(),
@@ -640,25 +690,24 @@ impl AppCore {
         task: &mut DownloadTask,
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Result<()> {
-        let dest = PathBuf::from(&task.file_path);
-        // Always stage in app-private data_dir first to avoid Android 11+ Scoped Storage EACCES
-        let staging_dir = self.data_dir.join("staging");
+        // Always stage in an isolated per-task directory inside app-private data_dir
+        let staging_dir = self.data_dir.join("staging").join(&task.id);
         tokio::fs::create_dir_all(&staging_dir).await?;
-        let part_path = staging_dir.join(format!("{}.part", task.id));
-        let staged_file = staging_dir.join(if task.file_name.is_empty() {
+        let file_name = if task.file_name.is_empty() {
             format!("{}.mp4", task.id)
         } else {
             task.file_name.clone()
-        });
+        };
+        let part_path = staging_dir.join(format!("{}.part", task.id));
+        let staged_file = staging_dir.join(&file_name);
 
         #[cfg(target_os = "android")]
         log::info!("PrismX downloading media url={}", task.media_url);
 
-        let resp = client
-            .get(&task.media_url)
-            .header("Referer", "https://x.com/")
-            .send()
-            .await?;
+        let resp = tokio::select! {
+            res = client.get(&task.media_url).header("Referer", "https://x.com/").send() => res?,
+            _ = cancel_rx.changed() => return Err(anyhow!("已取消")),
+        };
         if !resp.status().is_success() {
             return Err(anyhow!("下载请求失败: HTTP {}", resp.status()));
         }
@@ -666,21 +715,54 @@ impl AppCore {
         let total_size = resp.content_length().unwrap_or(0);
         task.bytes_total = total_size;
         task.bytes_downloaded = 0;
+        task.progress = 0.0;
+        task.updated_at = now_millis();
+        self.db.upsert_task(task).ok();
+        self.emit(TaskEvent {
+            task_id: task.id.clone(),
+            status: TaskStatus::Downloading.as_str().to_string(),
+            progress: 0.0,
+            bytes_downloaded: 0,
+            bytes_total: total_size,
+            speed_bps: 0,
+            title: format!("@{} 下载中", task.author),
+            message: task.file_name.clone(),
+            file_path: String::new(),
+            media_kind: task.media_kind.clone(),
+            should_scan_media: false,
+        });
 
         let mut file = tokio::fs::File::create(&part_path).await?;
         let mut stream = resp.bytes_stream();
-        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut last_emit = Instant::now();
         let mut last_bytes = 0u64;
         let mut downloaded = 0u64;
 
-        while let Some(chunk) = stream.next().await {
-            if *cancel_rx.borrow() {
+        loop {
+            let next_chunk = tokio::select! {
+                c = stream.next() => c,
+                _ = cancel_rx.changed() => {
+                    drop(file);
+                    tokio::fs::remove_file(&part_path).await.ok();
+                    return Err(anyhow!("已取消"));
+                }
+            };
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+            let bytes = match chunk {
+                Ok(b) => b,
+                Err(e) => {
+                    drop(file);
+                    tokio::fs::remove_file(&part_path).await.ok();
+                    return Err(e.into());
+                }
+            };
+            if let Err(e) = file.write_all(&bytes).await {
                 drop(file);
                 tokio::fs::remove_file(&part_path).await.ok();
-                return Err(anyhow!("已取消"));
+                return Err(e.into());
             }
-            let bytes = chunk?;
-            file.write_all(&bytes).await?;
             downloaded += bytes.len() as u64;
 
             let elapsed = last_emit.elapsed();
@@ -697,7 +779,7 @@ impl AppCore {
                 task.bytes_downloaded = downloaded;
                 task.progress = progress;
                 task.speed_bps = speed;
-                task.updated_at = chrono::Utc::now().timestamp_millis();
+                task.updated_at = now_millis();
                 self.db.upsert_task(task).ok();
                 self.emit(TaskEvent {
                     task_id: task.id.clone(),
@@ -718,32 +800,34 @@ impl AppCore {
         file.flush().await?;
         drop(file);
 
-        // Move to final destination if directly writable; otherwise leave in staging for MediaStoreHelper
-        let final_path = match dest.parent().map(std::fs::create_dir_all) {
-            Some(Ok(())) | None => match tokio::fs::rename(&part_path, &dest).await {
-                Ok(()) => dest,
-                Err(_) => match tokio::fs::copy(&part_path, &dest).await {
-                    Ok(_) => {
-                        tokio::fs::remove_file(&part_path).await.ok();
-                        dest
-                    }
-                    Err(e) => {
-                        #[cfg(target_os = "android")]
-                        log::info!("PrismX direct public write blocked ({e}), using staging for MediaStore");
-                        #[cfg(not(target_os = "android"))]
-                        let _ = e;
-                        tokio::fs::rename(&part_path, &staged_file).await?;
-                        staged_file
-                    }
+        // On Android, always keep the finished file in staging/<task_id>/<file_name>
+        // so MediaStoreHelper commits it cleanly to the user's chosen MediaStore/SAF target.
+        #[cfg(target_os = "android")]
+        let final_path = {
+            tokio::fs::rename(&part_path, &staged_file).await?;
+            staged_file
+        };
+        #[cfg(not(target_os = "android"))]
+        let final_path = {
+            let dest = PathBuf::from(&task.file_path);
+            match dest.parent().map(std::fs::create_dir_all) {
+                Some(Ok(())) | None => match tokio::fs::rename(&part_path, &dest).await {
+                    Ok(()) => dest,
+                    Err(_) => match tokio::fs::copy(&part_path, &dest).await {
+                        Ok(_) => {
+                            tokio::fs::remove_file(&part_path).await.ok();
+                            dest
+                        }
+                        Err(_) => {
+                            tokio::fs::rename(&part_path, &staged_file).await?;
+                            staged_file
+                        }
+                    },
                 },
-            },
-            Some(Err(e)) => {
-                #[cfg(target_os = "android")]
-                log::info!("PrismX public mkdir blocked ({e}), using staging for MediaStore");
-                #[cfg(not(target_os = "android"))]
-                let _ = e;
-                tokio::fs::rename(&part_path, &staged_file).await?;
-                staged_file
+                Some(Err(_)) => {
+                    tokio::fs::rename(&part_path, &staged_file).await?;
+                    staged_file
+                }
             }
         };
         task.file_path = final_path.to_string_lossy().to_string();
@@ -771,7 +855,7 @@ impl AppCore {
         task.status = TaskStatus::Failed.as_str().to_string();
         task.speed_bps = 0;
         task.error_message = error.clone();
-        task.updated_at = chrono::Utc::now().timestamp_millis();
+        task.updated_at = now_millis();
         self.db.upsert_task(task).ok();
         self.emit(TaskEvent {
             task_id: task.id.clone(),

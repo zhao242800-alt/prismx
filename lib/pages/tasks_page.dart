@@ -320,11 +320,13 @@ class _ActiveTaskCard extends StatelessWidget {
             Row(
               children: [
                 Text(
-                  total > 0
-                      ? '${formatBytes(downloaded)} / ${formatBytes(total)} (${(task.progress * 100).round()}%)'
-                      : task.status == 'parsing'
-                      ? '正在调用多源接口解析…'
-                      : '等待下载通道…',
+                      total > 0
+                          ? '${formatBytes(downloaded)} / ${formatBytes(total)} (${(task.progress * 100).round()}%)'
+                          : task.status == 'downloading'
+                          ? '正在下载… (${formatBytes(downloaded)})'
+                          : task.status == 'parsing'
+                          ? '正在调用多源接口解析…'
+                          : '等待下载通道…',
                   style: AppTextStyle.caption1
                       .of(context)
                       .copyWith(color: cs.onSurfaceVariant),

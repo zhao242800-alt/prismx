@@ -1,8 +1,13 @@
-use crate::core::models::{AppSettings, DownloadTask};
+use crate::core::models::{now_millis, AppSettings, DownloadTask};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::path::Path;
 use std::sync::Mutex;
+
+const TASK_COLUMNS: &str = "id, tweet_id, source_url, author, text_preview, media_kind, media_index,
+                    media_url, thumb_url, local_thumb_path, file_path, file_name, status,
+                    progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
+                    created_at, updated_at";
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -118,13 +123,8 @@ impl Database {
 
     pub fn get_task(&self, id: &str) -> Result<Option<DownloadTask>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, tweet_id, source_url, author, text_preview, media_kind, media_index,
-                    media_url, thumb_url, local_thumb_path, file_path, file_name, status,
-                    progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
-                    created_at, updated_at
-             FROM tasks WHERE id = ?1 LIMIT 1",
-        )?;
+        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1 LIMIT 1");
+        let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
             Ok(Some(row_to_task(row)?))
@@ -135,14 +135,11 @@ impl Database {
 
     pub fn has_completed_tweet(&self, tweet_id: &str) -> Result<Option<DownloadTask>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, tweet_id, source_url, author, text_preview, media_kind, media_index,
-                    media_url, thumb_url, local_thumb_path, file_path, file_name, status,
-                    progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
-                    created_at, updated_at
-             FROM tasks WHERE tweet_id = ?1 AND status = 'completed'
-             ORDER BY updated_at DESC LIMIT 1",
-        )?;
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE tweet_id = ?1 AND status = 'completed'
+             ORDER BY updated_at DESC LIMIT 1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![tweet_id])?;
         if let Some(row) = rows.next()? {
             Ok(Some(row_to_task(row)?))
@@ -153,14 +150,12 @@ impl Database {
 
     pub fn list_active_tasks(&self) -> Result<Vec<DownloadTask>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, tweet_id, source_url, author, text_preview, media_kind, media_index,
-                    media_url, thumb_url, local_thumb_path, file_path, file_name, status,
-                    progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
-                    created_at, updated_at
-             FROM tasks WHERE status IN ('queued','parsing','downloading','failed','cancelled','skipped')
-             ORDER BY created_at DESC",
-        )?;
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks
+             WHERE status IN ('queued','parsing','downloading','failed','cancelled','skipped')
+             ORDER BY created_at DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_task)?;
         let mut out = Vec::new();
         for r in rows {
@@ -171,14 +166,10 @@ impl Database {
 
     pub fn list_history_tasks(&self) -> Result<Vec<DownloadTask>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, tweet_id, source_url, author, text_preview, media_kind, media_index,
-                    media_url, thumb_url, local_thumb_path, file_path, file_name, status,
-                    progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
-                    created_at, updated_at
-             FROM tasks WHERE status = 'completed'
-             ORDER BY updated_at DESC",
-        )?;
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE status = 'completed' ORDER BY updated_at DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_task)?;
         let mut out = Vec::new();
         for r in rows {
@@ -190,13 +181,8 @@ impl Database {
     pub fn delete_task(&self, id: &str) -> Result<Option<DownloadTask>> {
         let conn = self.conn.lock().unwrap();
         let existing = {
-            let mut stmt = conn.prepare(
-                "SELECT id, tweet_id, source_url, author, text_preview, media_kind, media_index,
-                        media_url, thumb_url, local_thumb_path, file_path, file_name, status,
-                        progress, bytes_downloaded, bytes_total, speed_bps, retries, error_message,
-                        created_at, updated_at
-                 FROM tasks WHERE id = ?1 LIMIT 1",
-            )?;
+            let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1 LIMIT 1");
+            let mut stmt = conn.prepare(&sql)?;
             let mut rows = stmt.query(params![id])?;
             if let Some(row) = rows.next()? {
                 Some(row_to_task(row)?)
@@ -219,7 +205,7 @@ impl Database {
 
     pub fn mark_interrupted_tasks_failed(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = now_millis();
         conn.execute(
             "UPDATE tasks SET status = 'failed', error_message = '任务已中断，请点击重试', updated_at = ?1
              WHERE status IN ('queued', 'parsing', 'downloading')",

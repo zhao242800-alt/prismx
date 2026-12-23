@@ -89,8 +89,8 @@ object MediaStoreHelper {
             if (target.startsWith("content://")) {
                 val safResult = saveToSafTree(context, Uri.parse(target), src, fileName, mimeType)
                 if (safResult != null) {
-                    src.delete()
-                    committedPaths[sourcePath] = safResult
+                    cleanupStagedSource(src)
+                    rememberCommit(sourcePath, safResult)
                     return safResult
                 }
             }
@@ -145,9 +145,9 @@ object MediaStoreHelper {
                         }
 
                         if (resolvedPath != sourcePath) {
-                            src.delete()
+                            cleanupStagedSource(src)
                         }
-                        committedPaths[sourcePath] = resolvedPath
+                        rememberCommit(sourcePath, resolvedPath)
                         resolvedPath
                     } catch (_: Throwable) {
                         resolver.delete(itemUri, null, null)
@@ -161,9 +161,9 @@ object MediaStoreHelper {
                 val dest = File(targetDir, fileName)
                 return try {
                     src.copyTo(dest, overwrite = true)
-                    src.delete()
+                    cleanupStagedSource(src)
                     MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), null, null)
-                    committedPaths[sourcePath] = dest.absolutePath
+                    rememberCommit(sourcePath, dest.absolutePath)
                     dest.absolutePath
                 } catch (_: Throwable) {
                     sourcePath
@@ -185,18 +185,56 @@ object MediaStoreHelper {
         return if (isImage) DEFAULT_PICTURES else DEFAULT_MOVIES
     }
 
-    fun deleteContentUri(context: Context, uriStr: String): Boolean {
-        if (!uriStr.startsWith("content://")) return false
-        return try {
-            val uri = Uri.parse(uriStr)
-            if (DocumentsContract.isDocumentUri(context, uri)) {
-                DocumentsContract.deleteDocument(context.contentResolver, uri)
-            } else {
-                context.contentResolver.delete(uri, null, null) > 0
-            }
-        } catch (_: Throwable) {
-            false
+    private fun rememberCommit(sourcePath: String, finalPath: String) {
+        if (committedPaths.size > 200) {
+            committedPaths.clear()
         }
+        committedPaths[sourcePath] = finalPath
+    }
+
+    private fun cleanupStagedSource(src: File) {
+        src.delete()
+        val parent = src.parentFile
+        if (parent != null && parent.parentFile?.name == "staging") {
+            parent.delete()
+        }
+    }
+
+    fun deleteMedia(context: Context, pathOrUri: String): Boolean {
+        if (pathOrUri.isBlank()) return false
+        if (pathOrUri.startsWith("content://")) {
+            return try {
+                val uri = Uri.parse(pathOrUri)
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    DocumentsContract.deleteDocument(context.contentResolver, uri)
+                } else {
+                    context.contentResolver.delete(uri, null, null) > 0
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        val file = File(pathOrUri)
+        val deleted = if (file.exists()) file.delete() else true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                @Suppress("DEPRECATION")
+                val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                val args = arrayOf(pathOrUri)
+                context.contentResolver.delete(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, selection, args
+                )
+                context.contentResolver.delete(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, selection, args
+                )
+                context.contentResolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, selection, args
+                )
+            } catch (_: Throwable) {}
+        } else {
+            MediaScannerConnection.scanFile(context, arrayOf(pathOrUri), null, null)
+        }
+        return deleted
     }
 
     private fun saveToSafTree(

@@ -1,13 +1,12 @@
 use crate::core::downloader::AppCore;
 use crate::core::models::TaskEvent;
-use jni::objects::{GlobalRef, JClass, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::jboolean;
 use jni::{JNIEnv, JavaVM};
-use once_cell::sync::OnceCell;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-static JVM: OnceCell<JavaVM> = OnceCell::new();
-static CALLBACK_OBJ: OnceCell<Mutex<Option<GlobalRef>>> = OnceCell::new();
+static JVM: OnceLock<JavaVM> = OnceLock::new();
+static CALLBACK_OBJ: OnceLock<Mutex<Option<GlobalRef>>> = OnceLock::new();
 
 fn ensure_callback_slot() -> &'static Mutex<Option<GlobalRef>> {
     CALLBACK_OBJ.get_or_init(|| Mutex::new(None))
@@ -59,7 +58,7 @@ pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeInit(
 pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeRegisterCallback(
     env: JNIEnv,
     _class: JClass,
-    callback: jni::objects::JObject,
+    callback: JObject,
 ) {
     if let Ok(vm) = env.get_java_vm() {
         let _ = JVM.set(vm);
@@ -67,6 +66,23 @@ pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeRegisterCallback(
     if let Ok(gref) = env.new_global_ref(callback) {
         let mut slot = ensure_callback_slot().lock().unwrap();
         *slot = Some(gref);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeClearCallback(
+    env: JNIEnv,
+    _class: JClass,
+    callback: JObject,
+) {
+    let Some(slot) = CALLBACK_OBJ.get() else {
+        return;
+    };
+    let mut guard = slot.lock().unwrap();
+    if let Some(existing) = guard.as_ref() {
+        if env.is_same_object(existing.as_obj(), callback).unwrap_or(false) {
+            *guard = None;
+        }
     }
 }
 

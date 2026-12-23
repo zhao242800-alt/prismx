@@ -5,10 +5,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../icons.dart';
@@ -40,16 +38,16 @@ class VideoPlayerPage extends StatefulWidget {
     required this.title,
     this.subtitle = '',
     this.thumbPath = '',
-    this.onOpenExternal,
-    this.onShare,
+    required this.onOpenExternal,
+    required this.onShare,
   });
 
   final String filePath;
   final String title;
   final String subtitle;
   final String thumbPath;
-  final VoidCallback? onOpenExternal;
-  final VoidCallback? onShare;
+  final VoidCallback onOpenExternal;
+  final VoidCallback onShare;
 
   @override
   State<VideoPlayerPage> createState() => _VideoPlayerPageState();
@@ -64,6 +62,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   bool _scrubbing = false;
   double _scrubValue = 0.0;
   bool _wasPlayingBeforeScrub = false;
+  DateTime _lastSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _orientationChanged = false;
   bool _playerInitStarted = false;
   Orientation? _lastOrientation;
@@ -270,6 +269,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     ctrl.setVolume(_muted ? 0 : 1);
   }
 
+  void _seekToFraction(double v, {bool force = false}) {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastSeekAt).inMilliseconds < 60) return;
+    _lastSeekAt = now;
+    final ms = (v.clamp(0.0, 1.0) * ctrl.value.duration.inMilliseconds).round();
+    ctrl.seekTo(Duration(milliseconds: ms));
+  }
+
+  void _onScrubTap(double v) {
+    _seekToFraction(v, force: true);
+  }
+
   void _onScrubStart(double v) {
     final ctrl = _controller;
     if (ctrl == null) return;
@@ -279,18 +292,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       _scrubbing = true;
       _scrubValue = v;
     });
+    _seekToFraction(v, force: true);
   }
 
   void _onScrubUpdate(double v) {
-    final ctrl = _controller;
-    if (ctrl == null) return;
+    if (_controller == null) return;
     setState(() => _scrubValue = v);
-    final ms = (v * ctrl.value.duration.inMilliseconds).round();
-    ctrl.seekTo(Duration(milliseconds: ms));
+    _seekToFraction(v);
   }
 
   void _onScrubEnd() {
     final ctrl = _controller;
+    if (_scrubbing) {
+      _seekToFraction(_scrubValue, force: true);
+    }
     setState(() => _scrubbing = false);
     if (ctrl != null && _wasPlayingBeforeScrub) ctrl.play();
   }
@@ -550,13 +565,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                 ),
                               ),
                               (
-                                onPressed:
-                                    widget.onShare ??
-                                    () => SharePlus.instance.share(
-                                      ShareParams(
-                                        files: [XFile(widget.filePath)],
-                                      ),
-                                    ),
+                                onPressed: widget.onShare,
                                 icon: const GlyphIcon(
                                   AppGlyphs.share,
                                   size: 19,
@@ -564,9 +573,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                 ),
                               ),
                               (
-                                onPressed:
-                                    widget.onOpenExternal ??
-                                    () => OpenFilex.open(widget.filePath),
+                                onPressed: widget.onOpenExternal,
                                 icon: const GlyphIcon(
                                   AppGlyphs.folder,
                                   size: 19,
@@ -627,6 +634,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                 controller: ctrl,
                                 scrubbing: _scrubbing,
                                 scrubValue: _scrubValue,
+                                onTap: _onScrubTap,
                                 onStart: _onScrubStart,
                                 onUpdate: _onScrubUpdate,
                                 onEnd: _onScrubEnd,
@@ -1093,239 +1101,22 @@ class _RenderLiveGlass extends RenderProxyBox {
   }
 }
 
-class _LiveGlassCircleButton extends StatefulWidget {
-  const _LiveGlassCircleButton({
-    required this.program,
+class _LiveGlassInteractive extends StatefulWidget {
+  const _LiveGlassInteractive({
     required this.glassOn,
-    required this.ultra,
-    required this.size,
-    required this.controlsOpacity,
-    required this.onPressed,
-    required this.child,
+    this.extraPressed = false,
+    required this.builder,
   });
 
-  final ui.FragmentProgram? program;
   final bool glassOn;
-  final bool ultra;
-  final double size;
-  final Animation<double> controlsOpacity;
-  final VoidCallback onPressed;
-  final Widget child;
+  final bool extraPressed;
+  final Widget Function(bool pressed, Offset glowCenter) builder;
 
   @override
-  State<_LiveGlassCircleButton> createState() => _LiveGlassCircleButtonState();
+  State<_LiveGlassInteractive> createState() => _LiveGlassInteractiveState();
 }
 
-class _LiveGlassCircleButtonState extends State<_LiveGlassCircleButton> {
-  int? _pointer;
-  Offset _glowCenter = const Offset(0.5, 0.5);
-
-  void _track(Offset local) {
-    final s = widget.size;
-    if (s <= 0) return;
-    _glowCenter = Offset(
-      (local.dx / s).clamp(0.0, 1.0),
-      (local.dy / s).clamp(0.0, 1.0),
-    );
-  }
-
-  @override
-  void deactivate() {
-    _pointer = null;
-    super.deactivate();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ElasticPress(
-      enabled: widget.glassOn,
-      maxPull: 0.001,
-      maxGrowth: 3.5,
-      child: Listener(
-        onPointerDown: (e) {
-          if (_pointer == null) {
-            setState(() {
-              _pointer = e.pointer;
-              _track(e.localPosition);
-            });
-          }
-        },
-        onPointerMove: (e) {
-          if (_pointer == e.pointer) {
-            setState(() => _track(e.localPosition));
-          }
-        },
-        onPointerUp: (e) {
-          if (_pointer == e.pointer) setState(() => _pointer = null);
-        },
-        onPointerCancel: (e) {
-          if (_pointer == e.pointer) setState(() => _pointer = null);
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onPressed();
-          },
-          child: _LiveGlassPane(
-            program: widget.program,
-            glassOn: widget.glassOn,
-            ultra: widget.ultra,
-            width: widget.size,
-            height: widget.size,
-            controlsOpacity: widget.controlsOpacity,
-            pressed: _pointer != null,
-            glowCenter: _glowCenter,
-            child: widget.child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-typedef _CapsuleAction = ({VoidCallback onPressed, Widget icon});
-
-class _LiveGlassActionGroup extends StatefulWidget {
-  const _LiveGlassActionGroup({
-    required this.program,
-    required this.glassOn,
-    required this.ultra,
-    required this.height,
-    required this.controlsOpacity,
-    required this.actions,
-  });
-
-  final ui.FragmentProgram? program;
-  final bool glassOn;
-  final bool ultra;
-  final double height;
-  final Animation<double> controlsOpacity;
-  final List<_CapsuleAction> actions;
-
-  @override
-  State<_LiveGlassActionGroup> createState() => _LiveGlassActionGroupState();
-}
-
-class _LiveGlassActionGroupState extends State<_LiveGlassActionGroup> {
-  int? _pointer;
-  Offset _glowCenter = const Offset(0.5, 0.5);
-
-  void _track(Offset local) {
-    final totalW = widget.actions.length * 41.0 +
-        (widget.actions.length - 1) * 0.6 +
-        8.0;
-    if (totalW <= 0 || widget.height <= 0) return;
-    _glowCenter = Offset(
-      (local.dx / totalW).clamp(0.0, 1.0),
-      (local.dy / widget.height).clamp(0.0, 1.0),
-    );
-  }
-
-  @override
-  void deactivate() {
-    _pointer = null;
-    super.deactivate();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ElasticPress(
-      enabled: widget.glassOn,
-      maxPull: 0.001,
-      maxGrowth: 3.5,
-      child: Listener(
-        onPointerDown: (e) {
-          if (_pointer == null) {
-            setState(() {
-              _pointer = e.pointer;
-              _track(e.localPosition);
-            });
-          }
-        },
-        onPointerMove: (e) {
-          if (_pointer == e.pointer) {
-            setState(() => _track(e.localPosition));
-          }
-        },
-        onPointerUp: (e) {
-          if (_pointer == e.pointer) setState(() => _pointer = null);
-        },
-        onPointerCancel: (e) {
-          if (_pointer == e.pointer) setState(() => _pointer = null);
-        },
-        child: _LiveGlassPane(
-          program: widget.program,
-          glassOn: widget.glassOn,
-          ultra: widget.ultra,
-          height: widget.height,
-          controlsOpacity: widget.controlsOpacity,
-          pressed: _pointer != null,
-          glowCenter: _glowCenter,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < widget.actions.length; i++) ...[
-                if (i > 0)
-                  Container(
-                    width: 0.6,
-                    height: 18,
-                    color: const Color(0x38FFFFFF),
-                  ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    widget.actions[i].onPressed();
-                  },
-                  child: SizedBox(
-                    width: 41,
-                    height: widget.height,
-                    child: Center(child: widget.actions[i].icon),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LiveGlassScrubCapsule extends StatefulWidget {
-  const _LiveGlassScrubCapsule({
-    required this.program,
-    required this.glassOn,
-    required this.ultra,
-    required this.height,
-    required this.controlsOpacity,
-    required this.controller,
-    required this.scrubbing,
-    required this.scrubValue,
-    required this.onStart,
-    required this.onUpdate,
-    required this.onEnd,
-  });
-
-  final ui.FragmentProgram? program;
-  final bool glassOn;
-  final bool ultra;
-  final double height;
-  final Animation<double> controlsOpacity;
-  final VideoPlayerController controller;
-  final bool scrubbing;
-  final double scrubValue;
-  final ValueChanged<double> onStart;
-  final ValueChanged<double> onUpdate;
-  final VoidCallback onEnd;
-
-  @override
-  State<_LiveGlassScrubCapsule> createState() => _LiveGlassScrubCapsuleState();
-}
-
-class _LiveGlassScrubCapsuleState extends State<_LiveGlassScrubCapsule> {
+class _LiveGlassInteractiveState extends State<_LiveGlassInteractive> {
   final _boxKey = GlobalKey();
   int? _pointer;
   Offset _glowCenter = const Offset(0.5, 0.5);
@@ -1374,77 +1165,215 @@ class _LiveGlassScrubCapsuleState extends State<_LiveGlassScrubCapsule> {
         },
         child: KeyedSubtree(
           key: _boxKey,
-          child: _LiveGlassPane(
-            program: widget.program,
-            glassOn: widget.glassOn,
-            ultra: widget.ultra,
-            height: widget.height,
-            controlsOpacity: widget.controlsOpacity,
-            pressed: _pointer != null || widget.scrubbing,
-            glowCenter: _glowCenter,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: widget.controller,
-              builder: (context, value, _) {
-                final durationMs = value.duration.inMilliseconds;
-                final progress = widget.scrubbing
-                    ? widget.scrubValue
-                    : durationMs > 0
-                    ? (value.position.inMilliseconds / durationMs).clamp(
-                        0.0,
-                        1.0,
-                      )
-                    : 0.0;
-                final shownPos = widget.scrubbing
-                    ? Duration(
-                        milliseconds: (widget.scrubValue * durationMs).round(),
-                      )
-                    : value.position;
-                return Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+          child: widget.builder(_pointer != null || widget.extraPressed, _glowCenter),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveGlassCircleButton extends StatelessWidget {
+  const _LiveGlassCircleButton({
+    required this.program,
+    required this.glassOn,
+    required this.ultra,
+    required this.size,
+    required this.controlsOpacity,
+    required this.onPressed,
+    required this.child,
+  });
+
+  final ui.FragmentProgram? program;
+  final bool glassOn;
+  final bool ultra;
+  final double size;
+  final Animation<double> controlsOpacity;
+  final VoidCallback onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return _LiveGlassInteractive(
+      glassOn: glassOn,
+      builder: (pressed, glowCenter) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onPressed();
+        },
+        child: _LiveGlassPane(
+          program: program,
+          glassOn: glassOn,
+          ultra: ultra,
+          width: size,
+          height: size,
+          controlsOpacity: controlsOpacity,
+          pressed: pressed,
+          glowCenter: glowCenter,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+typedef _CapsuleAction = ({VoidCallback onPressed, Widget icon});
+
+class _LiveGlassActionGroup extends StatelessWidget {
+  const _LiveGlassActionGroup({
+    required this.program,
+    required this.glassOn,
+    required this.ultra,
+    required this.height,
+    required this.controlsOpacity,
+    required this.actions,
+  });
+
+  final ui.FragmentProgram? program;
+  final bool glassOn;
+  final bool ultra;
+  final double height;
+  final Animation<double> controlsOpacity;
+  final List<_CapsuleAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return _LiveGlassInteractive(
+      glassOn: glassOn,
+      builder: (pressed, glowCenter) => _LiveGlassPane(
+        program: program,
+        glassOn: glassOn,
+        ultra: ultra,
+        height: height,
+        controlsOpacity: controlsOpacity,
+        pressed: pressed,
+        glowCenter: glowCenter,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < actions.length; i++) ...[
+              if (i > 0)
+                Container(
+                  width: 0.6,
+                  height: 18,
+                  color: const Color(0x38FFFFFF),
+                ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  actions[i].onPressed();
+                },
+                child: SizedBox(
+                  width: 41,
+                  height: height,
+                  child: Center(child: actions[i].icon),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveGlassScrubCapsule extends StatelessWidget {
+  const _LiveGlassScrubCapsule({
+    required this.program,
+    required this.glassOn,
+    required this.ultra,
+    required this.height,
+    required this.controlsOpacity,
+    required this.controller,
+    required this.scrubbing,
+    required this.scrubValue,
+    required this.onTap,
+    required this.onStart,
+    required this.onUpdate,
+    required this.onEnd,
+  });
+
+  final ui.FragmentProgram? program;
+  final bool glassOn;
+  final bool ultra;
+  final double height;
+  final Animation<double> controlsOpacity;
+  final VideoPlayerController controller;
+  final bool scrubbing;
+  final double scrubValue;
+  final ValueChanged<double> onTap;
+  final ValueChanged<double> onStart;
+  final ValueChanged<double> onUpdate;
+  final VoidCallback onEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    return _LiveGlassInteractive(
+      glassOn: glassOn,
+      extraPressed: scrubbing,
+      builder: (pressed, glowCenter) => _LiveGlassPane(
+        program: program,
+        glassOn: glassOn,
+        ultra: ultra,
+        height: height,
+        controlsOpacity: controlsOpacity,
+        pressed: pressed,
+        glowCenter: glowCenter,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: ValueListenableBuilder<VideoPlayerValue>(
+          valueListenable: controller,
+          builder: (context, value, _) {
+            final durationMs = value.duration.inMilliseconds;
+            final progress = scrubbing
+                ? scrubValue
+                : durationMs > 0
+                ? (value.position.inMilliseconds / durationMs).clamp(0.0, 1.0)
+                : 0.0;
+            final shownPos = scrubbing
+                ? Duration(milliseconds: (scrubValue * durationMs).round())
+                : value.position;
+            return Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _LiveScrubBar(
+                  value: progress,
+                  active: scrubbing,
+                  onTap: onTap,
+                  onStart: onStart,
+                  onUpdate: onUpdate,
+                  onEnd: onEnd,
+                ),
+                const SizedBox(height: 1),
+                Row(
                   children: [
-                    _LiveScrubBar(
-                      value: progress,
-                      active: widget.scrubbing,
-                      onStart: widget.onStart,
-                      onUpdate: widget.onUpdate,
-                      onEnd: widget.onEnd,
+                    Text(
+                      formatDuration(shownPos),
+                      style: AppTextStyle.caption2.of(context).copyWith(
+                        color: const Color(0xF0FFFFFF),
+                        shadows: const [
+                          Shadow(color: Color(0x66000000), blurRadius: 4),
+                        ],
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
                     ),
-                    const SizedBox(height: 1),
-                    Row(
-                      children: [
-                        Text(
-                          formatDuration(shownPos),
-                          style: AppTextStyle.caption2.of(context).copyWith(
-                            color: const Color(0xF0FFFFFF),
-                            shadows: const [
-                              Shadow(color: Color(0x66000000), blurRadius: 4),
-                            ],
-                            fontFeatures: const [
-                              ui.FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          formatDuration(value.duration),
-                          style: AppTextStyle.caption2.of(context).copyWith(
-                            color: const Color(0xCCFFFFFF),
-                            shadows: const [
-                              Shadow(color: Color(0x66000000), blurRadius: 4),
-                            ],
-                            fontFeatures: const [
-                              ui.FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ],
+                    const Spacer(),
+                    Text(
+                      formatDuration(value.duration),
+                      style: AppTextStyle.caption2.of(context).copyWith(
+                        color: const Color(0xCCFFFFFF),
+                        shadows: const [
+                          Shadow(color: Color(0x66000000), blurRadius: 4),
+                        ],
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
                     ),
                   ],
-                );
-              },
-            ),
-          ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1532,6 +1461,7 @@ class _LiveScrubBar extends StatelessWidget {
   const _LiveScrubBar({
     required this.value,
     required this.active,
+    required this.onTap,
     required this.onStart,
     required this.onUpdate,
     required this.onEnd,
@@ -1539,6 +1469,7 @@ class _LiveScrubBar extends StatelessWidget {
 
   final double value;
   final bool active;
+  final ValueChanged<double> onTap;
   final ValueChanged<double> onStart;
   final ValueChanged<double> onUpdate;
   final VoidCallback onEnd;
@@ -1560,9 +1491,7 @@ class _LiveScrubBar extends StatelessWidget {
           final thumbLeft = (clamped * (w - thumbSize)).clamp(0.0, w - thumbSize);
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: (d) => onStart(_fraction(d.localPosition.dx, w)),
-            onTapUp: (_) => onEnd(),
-            onTapCancel: onEnd,
+            onTapUp: (d) => onTap(_fraction(d.localPosition.dx, w)),
             onHorizontalDragStart: (d) =>
                 onStart(_fraction(d.localPosition.dx, w)),
             onHorizontalDragUpdate: (d) =>

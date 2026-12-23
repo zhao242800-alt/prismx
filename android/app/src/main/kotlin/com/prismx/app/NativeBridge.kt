@@ -36,6 +36,9 @@ object NativeBridge {
     private external fun nativeRegisterCallback(callback: NativeEventCallback)
 
     @JvmStatic
+    private external fun nativeClearCallback(callback: NativeEventCallback)
+
+    @JvmStatic
     private external fun nativeEnqueueText(rawText: String): String
 
     @JvmStatic
@@ -61,12 +64,12 @@ object NativeBridge {
 
     fun getMoviesDir(): File {
         val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        return File(base, "PrismX").apply { mkdirs() }
+        return File(base, "PrismX")
     }
 
     fun getPicturesDir(): File {
         val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-        return File(base, "PrismX").apply { mkdirs() }
+        return File(base, "PrismX")
     }
 
     fun getDataDir(context: Context): File {
@@ -87,6 +90,12 @@ object NativeBridge {
     fun registerCallback(callback: NativeEventCallback) {
         if (ensureLoaded()) {
             nativeRegisterCallback(callback)
+        }
+    }
+
+    fun clearCallback(callback: NativeEventCallback) {
+        if (ensureLoaded()) {
+            nativeClearCallback(callback)
         }
     }
 

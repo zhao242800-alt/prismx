@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="movies_prismx" path="Movies/PrismX" />
-    <external-path name="pictures_prismx" path="Pictures/PrismX" />
-    <external-path name="dcim_prismx" path="DCIM/PrismX" />
-    <external-path name="download_prismx" path="Download/PrismX" />
+    <external-path name="external_files" path="." />
     <files-path name="app_files" path="." />
 </paths>

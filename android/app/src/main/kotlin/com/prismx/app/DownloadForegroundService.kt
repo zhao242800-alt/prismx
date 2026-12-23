@@ -10,13 +10,16 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadForegroundService : Service(), NativeEventCallback {
@@ -37,6 +40,8 @@ class DownloadForegroundService : Service(), NativeEventCallback {
     private val activeTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val taskNotifIds = ConcurrentHashMap<String, Int>()
     private val nextNotifId = AtomicInteger(2000)
+    private val commitExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -45,6 +50,12 @@ class DownloadForegroundService : Service(), NativeEventCallback {
         NativeBridge.ensureInit(this)
         NativeBridge.registerCallback(this)
         startForegroundSafely(buildSummaryNotification("PrismX 正在准备下载..."))
+    }
+
+    override fun onDestroy() {
+        NativeBridge.clearCallback(this)
+        commitExecutor.shutdown()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -132,38 +143,40 @@ class DownloadForegroundService : Service(), NativeEventCallback {
                 startForegroundSafely(buildSummaryNotification("PrismX 后台下载中 (${activeTaskIds.size})"))
             }
             "completed" -> {
-                activeTaskIds.remove(taskId)
-                nm.cancel(notifIdFor(taskId))
-                var finalPath = filePath
-                if (shouldScanMedia && filePath.isNotBlank()) {
-                    try {
-                        finalPath = MediaStoreHelper.commitToGallery(this, filePath, mediaKind)
-                        if (finalPath != filePath) {
-                            NativeBridge.updateTaskFilePath(taskId, finalPath)
+                commitExecutor.execute {
+                    var finalPath = filePath
+                    if (shouldScanMedia && filePath.isNotBlank()) {
+                        try {
+                            finalPath = MediaStoreHelper.commitToGallery(this, filePath, mediaKind)
+                            if (finalPath != filePath) {
+                                NativeBridge.updateTaskFilePath(taskId, finalPath)
+                            }
+                        } catch (t: Throwable) {
+                            Log.e("PrismX", "commitToGallery failed", t)
                         }
-                    } catch (t: Throwable) {
-                        Log.e("PrismX", "commitToGallery failed", t)
                     }
+                    activeTaskIds.remove(taskId)
+                    nm.cancel(notifIdFor(taskId))
+                    postResultNotification(taskId, title, message, finalPath, mediaKind, null)
+                    mainHandler.post { stopSelfIfIdle() }
                 }
-                postResultNotification(taskId, title, message, finalPath, mediaKind, null)
-                stopSelfIfIdle()
             }
             "skipped" -> {
                 activeTaskIds.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
                 postResultNotification(taskId, title, message, filePath.ifBlank { null }, mediaKind.ifBlank { null }, null)
-                stopSelfIfIdle()
+                mainHandler.post { stopSelfIfIdle() }
             }
             "failed" -> {
                 activeTaskIds.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
                 postResultNotification(taskId, title, message, null, null, taskId)
-                stopSelfIfIdle()
+                mainHandler.post { stopSelfIfIdle() }
             }
             "cancelled" -> {
                 activeTaskIds.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
-                stopSelfIfIdle()
+                mainHandler.post { stopSelfIfIdle() }
             }
         }
     }
@@ -279,6 +292,8 @@ class DownloadForegroundService : Service(), NativeEventCallback {
                 stopForeground(true)
             }
             stopSelf()
+        } else {
+            startForegroundSafely(buildSummaryNotification("PrismX 后台下载中 (${activeTaskIds.size})"))
         }
     }
 

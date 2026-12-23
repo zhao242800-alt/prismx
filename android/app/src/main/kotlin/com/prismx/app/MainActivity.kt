@@ -80,9 +80,9 @@ class MainActivity : FlutterActivity() {
                             result.error("UNAVAILABLE", t.message, null)
                         }
                     }
-                    "deleteContentUri" -> {
-                        val uriStr = call.argument<String>("uri") ?: ""
-                        result.success(MediaStoreHelper.deleteContentUri(this, uriStr))
+                    "deleteMedia" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        result.success(MediaStoreHelper.deleteMedia(this, path))
                     }
                     "openMedia" -> {
                         val path = call.argument<String>("path") ?: ""

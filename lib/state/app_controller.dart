@@ -1,53 +1,50 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:prism_ui/prism_ui.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../src/rust/api/prismx_api.dart' as api;
 import '../src/rust/core/models.dart';
 import '../src/rust/frb_generated.dart';
 
-AppSettings copyAppSettings(
-  AppSettings s, {
-  String? preferredQuality,
-  int? maxConcurrent,
-  int? maxRetries,
-  String? proxyUrl,
-  String? xCookie,
-  bool? downloadImages,
-  bool? downloadGifs,
-  String? fxApiBase,
-  String? vxApiBase,
-  bool? enableGraphqlFallback,
-  String? graphqlQueryId,
-  bool? enableHtmlMetaFallback,
-  String? moviesDir,
-  String? picturesDir,
-}) {
-  return AppSettings(
-    preferredQuality: preferredQuality ?? s.preferredQuality,
-    maxConcurrent: maxConcurrent ?? s.maxConcurrent,
-    maxRetries: maxRetries ?? s.maxRetries,
-    proxyUrl: proxyUrl ?? s.proxyUrl,
-    xCookie: xCookie ?? s.xCookie,
-    downloadImages: downloadImages ?? s.downloadImages,
-    downloadGifs: downloadGifs ?? s.downloadGifs,
-    fxApiBase: fxApiBase ?? s.fxApiBase,
-    vxApiBase: vxApiBase ?? s.vxApiBase,
-    enableGraphqlFallback: enableGraphqlFallback ?? s.enableGraphqlFallback,
-    graphqlQueryId: graphqlQueryId ?? s.graphqlQueryId,
-    enableHtmlMetaFallback: enableHtmlMetaFallback ?? s.enableHtmlMetaFallback,
-    moviesDir: moviesDir ?? s.moviesDir,
-    picturesDir: picturesDir ?? s.picturesDir,
-  );
+extension AppSettingsCopy on AppSettings {
+  AppSettings copyWith({
+    String? preferredQuality,
+    int? maxConcurrent,
+    int? maxRetries,
+    String? proxyUrl,
+    String? xCookie,
+    bool? downloadImages,
+    bool? downloadGifs,
+    String? fxApiBase,
+    String? vxApiBase,
+    bool? enableGraphqlFallback,
+    String? graphqlQueryId,
+    bool? enableHtmlMetaFallback,
+    String? moviesDir,
+    String? picturesDir,
+  }) {
+    return AppSettings(
+      preferredQuality: preferredQuality ?? this.preferredQuality,
+      maxConcurrent: maxConcurrent ?? this.maxConcurrent,
+      maxRetries: maxRetries ?? this.maxRetries,
+      proxyUrl: proxyUrl ?? this.proxyUrl,
+      xCookie: xCookie ?? this.xCookie,
+      downloadImages: downloadImages ?? this.downloadImages,
+      downloadGifs: downloadGifs ?? this.downloadGifs,
+      fxApiBase: fxApiBase ?? this.fxApiBase,
+      vxApiBase: vxApiBase ?? this.vxApiBase,
+      enableGraphqlFallback: enableGraphqlFallback ?? this.enableGraphqlFallback,
+      graphqlQueryId: graphqlQueryId ?? this.graphqlQueryId,
+      enableHtmlMetaFallback: enableHtmlMetaFallback ?? this.enableHtmlMetaFallback,
+      moviesDir: moviesDir ?? this.moviesDir,
+      picturesDir: picturesDir ?? this.picturesDir,
+    );
+  }
 }
 
 class _Signal extends ChangeNotifier {
@@ -153,30 +150,14 @@ class AppController extends ChangeNotifier {
 
       await RustLib.init();
 
-      String dataDir;
-      String moviesDir;
-      String picturesDir;
-
-      if (Platform.isAndroid) {
-        final paths = await _channel.invokeMapMethod<String, String>(
-          'getPaths',
-        );
-        dataDir = paths?['dataDir'] ?? '';
-        moviesDir = paths?['moviesDir'] ?? '';
-        picturesDir = paths?['picturesDir'] ?? '';
-        storageMoviesPath = moviesDir.isEmpty ? 'Movies/PrismX' : moviesDir;
-        storagePicturesPath = picturesDir.isEmpty
-            ? 'Pictures/PrismX'
-            : picturesDir;
-      } else {
-        final support = await getApplicationSupportDirectory();
-        dataDir = '${support.path}${Platform.pathSeparator}prismx';
-        final docs = await getApplicationDocumentsDirectory();
-        moviesDir = '${docs.path}${Platform.pathSeparator}PrismX_Movies';
-        picturesDir = '${docs.path}${Platform.pathSeparator}PrismX_Pictures';
-        storageMoviesPath = moviesDir;
-        storagePicturesPath = picturesDir;
-      }
+      final paths = await _channel.invokeMapMethod<String, String>('getPaths');
+      final dataDir = paths?['dataDir'] ?? '';
+      final moviesDir = paths?['moviesDir'] ?? '';
+      final picturesDir = paths?['picturesDir'] ?? '';
+      storageMoviesPath = moviesDir.isEmpty ? 'Movies/PrismX' : moviesDir;
+      storagePicturesPath = picturesDir.isEmpty
+          ? 'Pictures/PrismX'
+          : picturesDir;
 
       await api.initCore(
         dataDir: dataDir,
@@ -185,24 +166,20 @@ class AppController extends ChangeNotifier {
       );
 
       settings = await api.getSettings();
-      if (Platform.isAndroid) {
-        await _syncStorageLabels();
-      }
+      await _syncStorageLabels();
       await refreshAll();
 
       _eventSub?.cancel();
       _eventSub = api.subscribeEvents().listen(_handleTaskEvent);
 
-      if (Platform.isAndroid) {
-        notificationGranted = await Permission.notification.isGranted;
-      }
+      notificationGranted = await Permission.notification.isGranted;
 
       initialized = true;
       _notifySettings();
       _notifyTasks();
       _notifyHistory();
 
-      if (Platform.isAndroid && !notificationGranted) {
+      if (!notificationGranted) {
         await requestNotificationPermission();
       }
       await checkClipboardForXUrl();
@@ -214,7 +191,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _handleTaskEvent(TaskEvent ev) {
-    if (ev.shouldScanMedia && ev.filePath.isNotEmpty && Platform.isAndroid) {
+    if (ev.shouldScanMedia && ev.filePath.isNotEmpty) {
       _channel
           .invokeMethod('scanMedia', {
             'path': ev.filePath,
@@ -313,14 +290,14 @@ class AppController extends ChangeNotifier {
 
   Future<void> deleteTaskRecord(String taskId, {bool deleteFile = false}) async {
     try {
-      if (deleteFile && Platform.isAndroid) {
+      if (deleteFile) {
         final target =
             historyTasks.where((t) => t.id == taskId).firstOrNull ??
             activeTasks.where((t) => t.id == taskId).firstOrNull;
-        if (target != null && target.filePath.startsWith('content://')) {
+        if (target != null && target.filePath.isNotEmpty) {
           try {
-            await _channel.invokeMethod('deleteContentUri', {
-              'uri': target.filePath,
+            await _channel.invokeMethod('deleteMedia', {
+              'path': target.filePath,
             });
           } catch (_) {}
         }
@@ -335,36 +312,26 @@ class AppController extends ChangeNotifier {
 
   Future<void> openMedia(String filePath, String mediaKind) async {
     if (filePath.isEmpty) return;
-    if (Platform.isAndroid && filePath.startsWith('content://')) {
-      try {
-        await _channel.invokeMethod('openMedia', {
-          'path': filePath,
-          'mediaKind': mediaKind,
-        });
-        return;
-      } catch (e) {
-        onBanner?.call('打开失败：$e', BannerLevel.error);
-        return;
-      }
+    try {
+      await _channel.invokeMethod('openMedia', {
+        'path': filePath,
+        'mediaKind': mediaKind,
+      });
+    } catch (e) {
+      onBanner?.call('打开失败：$e', BannerLevel.error);
     }
-    await OpenFilex.open(filePath);
   }
 
   Future<void> shareMedia(String filePath, String mediaKind) async {
     if (filePath.isEmpty) return;
-    if (Platform.isAndroid) {
-      try {
-        await _channel.invokeMethod('shareMedia', {
-          'path': filePath,
-          'mediaKind': mediaKind,
-        });
-        return;
-      } catch (e) {
-        onBanner?.call('分享失败：$e', BannerLevel.error);
-        return;
-      }
+    try {
+      await _channel.invokeMethod('shareMedia', {
+        'path': filePath,
+        'mediaKind': mediaKind,
+      });
+    } catch (e) {
+      onBanner?.call('分享失败：$e', BannerLevel.error);
     }
-    await SharePlus.instance.share(ShareParams(files: [XFile(filePath)]));
   }
 
   Future<void> clearFinishedQueue() async {
@@ -384,7 +351,6 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _syncStorageLabels() async {
-    if (!Platform.isAndroid) return;
     final mLabel = await _channel.invokeMethod<String>('setStorageTarget', {
       'kind': 'video',
       'target': settings.moviesDir,
@@ -398,8 +364,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setStorageTarget(String kind, String target) async {
-    final next = copyAppSettings(
-      settings,
+    final next = settings.copyWith(
       moviesDir: kind == 'image' ? settings.moviesDir : target,
       picturesDir: kind == 'image' ? target : settings.picturesDir,
     );
@@ -407,7 +372,6 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> pickStorageDirectory(String kind) async {
-    if (!Platform.isAndroid) return;
     try {
       final res = await _channel.invokeMapMethod<String, String>(
         'pickDirectory',
@@ -430,7 +394,7 @@ class AppController extends ChangeNotifier {
     _notifySettings();
     try {
       await api.saveSettings(settings: next);
-      if (Platform.isAndroid && storageChanged) {
+      if (storageChanged) {
         await _syncStorageLabels();
         _notifySettings();
       }
@@ -468,7 +432,6 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshNotificationPermission() async {
-    if (!Platform.isAndroid) return;
     final granted = await Permission.notification.isGranted;
     if (granted != notificationGranted) {
       notificationGranted = granted;
@@ -477,7 +440,6 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> requestNotificationPermission() async {
-    if (!Platform.isAndroid) return;
     final res = await Permission.notification.request();
     notificationGranted = res.isGranted;
     _notifySettings();

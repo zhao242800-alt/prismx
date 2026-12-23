@@ -1,9 +1,9 @@
 use crate::core::models::{AppSettings, MediaKind, ParsedMedia, ParsedTweet};
 use anyhow::{anyhow, Result};
-use once_cell::sync::Lazy;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 const DEFAULT_FX_API: &str = "https://api.fxtwitter.com";
 const DEFAULT_VX_API: &str = "https://api.vxtwitter.com";
@@ -11,31 +11,35 @@ const DEFAULT_GRAPHQL_QUERY_ID: &str = "zAz9764BcLZOJ0JU2wrd1A";
 const X_WEB_BEARER: &str =
     "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
-static STATUS_URL_RE: Lazy<Regex> = Lazy::new(|| {
+static STATUS_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com/([A-Za-z0-9_]+)/status/(\d+)",
+        r"(?i)https?://(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx|twittpr)\.com/(?:i/web|[A-Za-z0-9_]+)/status/(\d+)",
     )
     .unwrap()
 });
 
-static SHORT_URL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)https?://t\.co/[A-Za-z0-9]+").unwrap());
+static SHORT_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)https?://t\.co/[A-Za-z0-9]+").unwrap());
 
-static ANY_STATUS_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)/status/(\d+)").unwrap());
+static ANY_STATUS_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)/status/(\d+)").unwrap());
 
-static META_PROP_CONTENT_RE: Lazy<Regex> = Lazy::new(|| {
+static META_PROP_CONTENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<meta[^>]+(?:property|name)=["']([^"']+)["'][^>]+content=["']([^"']+)["']"#,
     )
     .unwrap()
 });
 
-static META_CONTENT_PROP_RE: Lazy<Regex> = Lazy::new(|| {
+static META_CONTENT_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']([^"']+)["']"#,
     )
     .unwrap()
 });
+
+static RES_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(\d{2,4})x(\d{2,4})/").unwrap());
 
 pub fn extract_x_url(text: &str) -> Option<String> {
     if let Some(m) = STATUS_URL_RE.find(text) {
@@ -49,7 +53,7 @@ pub fn extract_x_url(text: &str) -> Option<String> {
 
 pub fn extract_tweet_id(url: &str) -> Option<String> {
     if let Some(caps) = STATUS_URL_RE.captures(url) {
-        return caps.get(2).map(|m| m.as_str().to_string());
+        return caps.get(1).map(|m| m.as_str().to_string());
     }
     if let Some(caps) = ANY_STATUS_ID_RE.captures(url) {
         return caps.get(1).map(|m| m.as_str().to_string());
@@ -392,46 +396,7 @@ async fn parse_via_syndication(
 
     let mut media_list = Vec::new();
     if let Some(details) = json.get("mediaDetails").and_then(|v| v.as_array()) {
-        for item in details {
-            let mtype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let thumb = item
-                .get("media_url_https")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            match mtype {
-                "video" | "animated_gif" => {
-                    if mtype == "animated_gif" && !settings.download_gifs {
-                        continue;
-                    }
-                    if let Some(video_info) = item.get("video_info") {
-                        if let Some(selected) =
-                            pick_fx_variant(video_info, &settings.preferred_quality)
-                        {
-                            media_list.push(ParsedMedia {
-                                kind: if mtype == "animated_gif" {
-                                    MediaKind::Gif
-                                } else {
-                                    MediaKind::Video
-                                },
-                                url: selected.0,
-                                thumb_url: thumb,
-                                width: selected.2,
-                                height: selected.3,
-                                bitrate: selected.1,
-                                ext: "mp4".to_string(),
-                            });
-                        }
-                    }
-                }
-                "photo" if settings.download_images => {
-                    if !thumb.is_empty() {
-                        media_list.push(make_image_media(&thumb, thumb.clone()));
-                    }
-                }
-                _ => {}
-            }
-        }
+        collect_twitter_media_details(details, settings, &mut media_list);
     }
 
     Ok(ParsedTweet {
@@ -480,7 +445,6 @@ fn compute_syndication_token(tweet_id: &str) -> String {
 }
 
 fn parse_resolution_from_url(url: &str) -> (u32, u32) {
-    static RES_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"/(\d{2,4})x(\d{2,4})/").unwrap());
     if let Some(caps) = RES_RE.captures(url) {
         let w = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
         let h = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
@@ -646,13 +610,21 @@ async fn parse_via_graphql(
         .pointer("/data/tweetResult/result")
         .ok_or_else(|| anyhow!("missing tweetResult.result"))?;
 
-    // Handle TweetWithVisibilityResults wrapper
+    // Handle TweetWithVisibilityResults wrapper & TweetUnavailable
     if let Some(inner) = result.get("tweet") {
         result = inner;
+    }
+    if result.get("__typename").and_then(|v| v.as_str()) == Some("TweetUnavailable") {
+        let reason = result
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("TweetUnavailable");
+        return Err(anyhow!("推文不可用 ({reason})"));
     }
 
     let author = result
         .pointer("/core/user_results/result/legacy/screen_name")
+        .or_else(|| result.pointer("/core/user_results/result/core/screen_name"))
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
@@ -666,46 +638,7 @@ async fn parse_via_graphql(
         .pointer("/extended_entities/media")
         .and_then(|v| v.as_array())
     {
-        for item in items {
-            let mtype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let thumb = item
-                .get("media_url_https")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            match mtype {
-                "video" | "animated_gif" => {
-                    if mtype == "animated_gif" && !settings.download_gifs {
-                        continue;
-                    }
-                    if let Some(video_info) = item.get("video_info") {
-                        if let Some(selected) =
-                            pick_fx_variant(video_info, &settings.preferred_quality)
-                        {
-                            media_list.push(ParsedMedia {
-                                kind: if mtype == "animated_gif" {
-                                    MediaKind::Gif
-                                } else {
-                                    MediaKind::Video
-                                },
-                                url: selected.0,
-                                thumb_url: thumb,
-                                width: selected.2,
-                                height: selected.3,
-                                bitrate: selected.1,
-                                ext: "mp4".to_string(),
-                            });
-                        }
-                    }
-                }
-                "photo" if settings.download_images => {
-                    if !thumb.is_empty() {
-                        media_list.push(make_image_media(&thumb, thumb.clone()));
-                    }
-                }
-                _ => {}
-            }
-        }
+        collect_twitter_media_details(items, settings, &mut media_list);
     }
 
     Ok(ParsedTweet {
@@ -714,6 +647,51 @@ async fn parse_via_graphql(
         text_preview,
         media: media_list,
     })
+}
+
+fn collect_twitter_media_details(
+    items: &[Value],
+    settings: &AppSettings,
+    out: &mut Vec<ParsedMedia>,
+) {
+    for item in items {
+        let mtype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let thumb = item
+            .get("media_url_https")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        match mtype {
+            "video" | "animated_gif" => {
+                if mtype == "animated_gif" && !settings.download_gifs {
+                    continue;
+                }
+                if let Some(video_info) = item.get("video_info") {
+                    if let Some(selected) =
+                        pick_fx_variant(video_info, &settings.preferred_quality)
+                    {
+                        out.push(ParsedMedia {
+                            kind: if mtype == "animated_gif" {
+                                MediaKind::Gif
+                            } else {
+                                MediaKind::Video
+                            },
+                            url: selected.0,
+                            thumb_url: thumb,
+                            width: selected.2,
+                            height: selected.3,
+                            bitrate: selected.1,
+                            ext: "mp4".to_string(),
+                        });
+                    }
+                }
+            }
+            "photo" if settings.download_images && !thumb.is_empty() => {
+                out.push(make_image_media(&thumb, thumb.clone()));
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn parse_via_html_meta(
@@ -803,10 +781,8 @@ fn parse_meta_tags(html: &str, tweet_id: &str, settings: &AppSettings) -> Option
                     }
                 }
             }
-            "og:description" | "description" => {
-                if text_preview.is_empty() {
-                    text_preview = val.chars().take(120).collect();
-                }
+            "og:description" | "description" if text_preview.is_empty() => {
+                text_preview = val.chars().take(120).collect();
             }
             _ => {}
         }
@@ -872,4 +848,43 @@ fn html_unescape(s: &str) -> String {
         .replace("&#x27;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_x_and_short_urls() {
+        assert_eq!(
+            extract_x_url("看这个 https://t.co/abc123 https://x.com/user_1/status/1890123456789?s=20"),
+            Some("https://x.com/user_1/status/1890123456789".to_string())
+        );
+        assert_eq!(
+            extract_x_url("https://x.com/i/web/status/1890123456789"),
+            Some("https://x.com/i/web/status/1890123456789".to_string())
+        );
+        assert_eq!(
+            extract_tweet_id("https://x.com/i/web/status/1890123456789"),
+            Some("1890123456789".to_string())
+        );
+        assert_eq!(
+            extract_x_url("分享 https://t.co/xyz987"),
+            Some("https://t.co/xyz987".to_string())
+        );
+    }
+
+    #[test]
+    fn variant_selection_respects_quality() {
+        let item = serde_json::json!({
+            "variants": [
+                {"content_type": "video/mp4", "bitrate": 600000, "url": "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/480x854/a.mp4"},
+                {"content_type": "video/mp4", "bitrate": 950000, "url": "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/b.mp4"},
+                {"content_type": "video/mp4", "bitrate": 2176000, "url": "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1080x1920/c.mp4"}
+            ]
+        });
+        assert!(pick_fx_variant(&item, "480p").unwrap().0.contains("480x854"));
+        assert!(pick_fx_variant(&item, "720p").unwrap().0.contains("720x1280"));
+        assert!(pick_fx_variant(&item, "best").unwrap().0.contains("1080x1920"));
+    }
 }

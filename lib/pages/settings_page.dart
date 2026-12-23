@@ -1,10 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../icons.dart';
-import '../src/rust/core/models.dart';
 import '../state/app_controller.dart';
 import '../widgets/prism_page_bar.dart';
 
@@ -20,37 +17,17 @@ class SettingsPage extends StatelessWidget {
     required String initialValue,
     required ValueChanged<String> onSave,
     bool obscure = false,
-  }) async {
-    final textCtrl = TextEditingController(text: initialValue);
-    await showFloatingDialog<void>(
+  }) {
+    return showFloatingDialog<void>(
       context: context,
-      child: Center(
-        child: AlertDialog(
-          title: title,
-          hasFields: true,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () {
-                onSave(textCtrl.text.trim());
-                Navigator.of(context).pop();
-              },
-              child: const Text('保存'),
-            ),
-          ],
-          child: TextField(
-            controller: textCtrl,
-            obscureText: obscure,
-            maxLines: obscure ? 1 : 2,
-            decoration: InputDecoration(hintText: hint),
-          ),
-        ),
+      child: _TextEditDialog(
+        title: title,
+        hint: hint,
+        initialValue: initialValue,
+        obscure: obscure,
+        onSave: onSave,
       ),
     );
-    textCtrl.dispose();
   }
 
   Future<void> _selectStorageDialog(
@@ -68,14 +45,13 @@ class SettingsPage extends StatelessWidget {
         child: AlertDialog(
           title: title,
           actions: [
-            if (Platform.isAndroid)
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  controller.pickStorageDirectory(kind);
-                },
-                child: const Text('选择其他文件夹…'),
-              ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                controller.pickStorageDirectory(kind);
+              },
+              child: const Text('选择其他文件夹…'),
+            ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('取消'),
@@ -115,40 +91,6 @@ class SettingsPage extends StatelessWidget {
       ),
     );
   }
-
-  AppSettings _copy(
-    AppSettings s, {
-    String? preferredQuality,
-    int? maxConcurrent,
-    int? maxRetries,
-    String? proxyUrl,
-    String? xCookie,
-    bool? downloadImages,
-    bool? downloadGifs,
-    String? fxApiBase,
-    String? vxApiBase,
-    bool? enableGraphqlFallback,
-    String? graphqlQueryId,
-    bool? enableHtmlMetaFallback,
-    String? moviesDir,
-    String? picturesDir,
-  }) => copyAppSettings(
-    s,
-    preferredQuality: preferredQuality,
-    maxConcurrent: maxConcurrent,
-    maxRetries: maxRetries,
-    proxyUrl: proxyUrl,
-    xCookie: xCookie,
-    downloadImages: downloadImages,
-    downloadGifs: downloadGifs,
-    fxApiBase: fxApiBase,
-    vxApiBase: vxApiBase,
-    enableGraphqlFallback: enableGraphqlFallback,
-    graphqlQueryId: graphqlQueryId,
-    enableHtmlMetaFallback: enableHtmlMetaFallback,
-    moviesDir: moviesDir,
-    picturesDir: picturesDir,
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -191,7 +133,7 @@ class SettingsPage extends StatelessWidget {
                     ],
                     value: s.preferredQuality,
                     onChanged: (id) => ctrl.updateSettings(
-                      _copy(s, preferredQuality: id),
+                      s.copyWith(preferredQuality: id),
                     ),
                   ),
                 ),
@@ -201,7 +143,7 @@ class SettingsPage extends StatelessWidget {
                   trailing: Switch(
                     value: s.downloadGifs,
                     onChanged: (v) =>
-                        ctrl.updateSettings(_copy(s, downloadGifs: v)),
+                        ctrl.updateSettings(s.copyWith(downloadGifs: v)),
                   ),
                 ),
                 const Divider(height: 1),
@@ -210,7 +152,7 @@ class SettingsPage extends StatelessWidget {
                   trailing: Switch(
                     value: s.downloadImages,
                     onChanged: (v) =>
-                        ctrl.updateSettings(_copy(s, downloadImages: v)),
+                        ctrl.updateSettings(s.copyWith(downloadImages: v)),
                   ),
                 ),
                 const Divider(height: 1),
@@ -222,7 +164,7 @@ class SettingsPage extends StatelessWidget {
                       TextButton(
                         onPressed: s.maxConcurrent > 1
                             ? () => ctrl.updateSettings(
-                                _copy(s, maxConcurrent: s.maxConcurrent - 1),
+                                s.copyWith(maxConcurrent: s.maxConcurrent - 1),
                               )
                             : null,
                         child: const Text('−'),
@@ -234,7 +176,7 @@ class SettingsPage extends StatelessWidget {
                       TextButton(
                         onPressed: s.maxConcurrent < 6
                             ? () => ctrl.updateSettings(
-                                _copy(s, maxConcurrent: s.maxConcurrent + 1),
+                                s.copyWith(maxConcurrent: s.maxConcurrent + 1),
                               )
                             : null,
                         child: const Text('+'),
@@ -251,7 +193,7 @@ class SettingsPage extends StatelessWidget {
                       TextButton(
                         onPressed: s.maxRetries > 0
                             ? () => ctrl.updateSettings(
-                                _copy(s, maxRetries: s.maxRetries - 1),
+                                s.copyWith(maxRetries: s.maxRetries - 1),
                               )
                             : null,
                         child: const Text('−'),
@@ -263,7 +205,7 @@ class SettingsPage extends StatelessWidget {
                       TextButton(
                         onPressed: s.maxRetries < 5
                             ? () => ctrl.updateSettings(
-                                _copy(s, maxRetries: s.maxRetries + 1),
+                                s.copyWith(maxRetries: s.maxRetries + 1),
                               )
                             : null,
                         child: const Text('+'),
@@ -289,7 +231,7 @@ class SettingsPage extends StatelessWidget {
                     title: 'HTTP / SOCKS5 代理',
                     hint: '留空使用系统网络，例：http://127.0.0.1:7890',
                     initialValue: s.proxyUrl,
-                    onSave: (v) => ctrl.updateSettings(_copy(s, proxyUrl: v)),
+                    onSave: (v) => ctrl.updateSettings(s.copyWith(proxyUrl: v)),
                   ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
@@ -310,7 +252,7 @@ class SettingsPage extends StatelessWidget {
                     hint: 'auth_token=...; ct0=...',
                     initialValue: s.xCookie,
                     obscure: true,
-                    onSave: (v) => ctrl.updateSettings(_copy(s, xCookie: v)),
+                    onSave: (v) => ctrl.updateSettings(s.copyWith(xCookie: v)),
                   ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
@@ -322,27 +264,25 @@ class SettingsPage extends StatelessWidget {
                     subtitle: Text(s.xCookie.isEmpty ? '未设置' : '已配置'),
                   ),
                 ),
-                if (Platform.isAndroid) ...[
-                  const Divider(height: 1),
-                  Card(
-                    fill: const Color(0x00000000),
-                    onPressed: ctrl.requestNotificationPermission,
-                    padding: EdgeInsets.zero,
-                    child: ListRow(
-                      title: const Text('通知权限'),
-                      trailing: Text(
-                        ctrl.notificationGranted ? '已开启' : '去授权',
-                        style: AppTextStyle.caption1
-                            .of(context, emphasized: true)
-                            .copyWith(
-                              color: ctrl.notificationGranted
-                                  ? cs.primary
-                                  : cs.error,
-                            ),
-                      ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: ctrl.requestNotificationPermission,
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    title: const Text('通知权限'),
+                    trailing: Text(
+                      ctrl.notificationGranted ? '已开启' : '去授权',
+                      style: AppTextStyle.caption1
+                          .of(context, emphasized: true)
+                          .copyWith(
+                            color: ctrl.notificationGranted
+                                ? cs.primary
+                                : cs.error,
+                          ),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),
@@ -361,7 +301,7 @@ class SettingsPage extends StatelessWidget {
                     title: 'FxTwitter 实例地址',
                     hint: 'https://api.fxtwitter.com',
                     initialValue: s.fxApiBase,
-                    onSave: (v) => ctrl.updateSettings(_copy(s, fxApiBase: v)),
+                    onSave: (v) => ctrl.updateSettings(s.copyWith(fxApiBase: v)),
                   ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
@@ -377,7 +317,7 @@ class SettingsPage extends StatelessWidget {
                     title: 'VxTwitter 实例地址',
                     hint: 'https://api.vxtwitter.com',
                     initialValue: s.vxApiBase,
-                    onSave: (v) => ctrl.updateSettings(_copy(s, vxApiBase: v)),
+                    onSave: (v) => ctrl.updateSettings(s.copyWith(vxApiBase: v)),
                   ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
@@ -391,7 +331,7 @@ class SettingsPage extends StatelessWidget {
                   trailing: Switch(
                     value: s.enableGraphqlFallback,
                     onChanged: (v) => ctrl.updateSettings(
-                      _copy(s, enableGraphqlFallback: v),
+                      s.copyWith(enableGraphqlFallback: v),
                     ),
                   ),
                 ),
@@ -404,7 +344,7 @@ class SettingsPage extends StatelessWidget {
                     hint: 'zAz9764BcLZOJ0JU2wrd1A',
                     initialValue: s.graphqlQueryId,
                     onSave: (v) =>
-                        ctrl.updateSettings(_copy(s, graphqlQueryId: v)),
+                        ctrl.updateSettings(s.copyWith(graphqlQueryId: v)),
                   ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
@@ -420,7 +360,7 @@ class SettingsPage extends StatelessWidget {
                   trailing: Switch(
                     value: s.enableHtmlMetaFallback,
                     onChanged: (v) => ctrl.updateSettings(
-                      _copy(s, enableHtmlMetaFallback: v),
+                      s.copyWith(enableHtmlMetaFallback: v),
                     ),
                   ),
                 ),
@@ -564,6 +504,70 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _TextEditDialog extends StatefulWidget {
+  const _TextEditDialog({
+    required this.title,
+    required this.hint,
+    required this.initialValue,
+    required this.obscure,
+    required this.onSave,
+  });
+
+  final String title;
+  final String hint;
+  final String initialValue;
+  final bool obscure;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_TextEditDialog> createState() => _TextEditDialogState();
+}
+
+class _TextEditDialogState extends State<_TextEditDialog> {
+  late final TextEditingController _textCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _textCtrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: AlertDialog(
+        title: widget.title,
+        hasFields: true,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              widget.onSave(_textCtrl.text.trim());
+              Navigator.of(context).pop();
+            },
+            child: const Text('保存'),
+          ),
+        ],
+        child: TextField(
+          controller: _textCtrl,
+          obscureText: widget.obscure,
+          maxLines: widget.obscure ? 1 : 2,
+          decoration: InputDecoration(hintText: widget.hint),
+        ),
       ),
     );
   }
