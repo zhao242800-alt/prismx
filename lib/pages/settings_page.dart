@@ -1,0 +1,589 @@
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
+
+import '../icons.dart';
+import '../src/rust/core/models.dart';
+import '../state/app_controller.dart';
+import '../widgets/prism_page_bar.dart';
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.controller});
+
+  final AppController controller;
+
+  Future<void> _editTextDialog(
+    BuildContext context, {
+    required String title,
+    required String hint,
+    required String initialValue,
+    required ValueChanged<String> onSave,
+    bool obscure = false,
+  }) async {
+    final textCtrl = TextEditingController(text: initialValue);
+    await showFloatingDialog<void>(
+      context: context,
+      child: Center(
+        child: AlertDialog(
+          title: title,
+          hasFields: true,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () {
+                onSave(textCtrl.text.trim());
+                Navigator.of(context).pop();
+              },
+              child: const Text('保存'),
+            ),
+          ],
+          child: TextField(
+            controller: textCtrl,
+            obscureText: obscure,
+            maxLines: obscure ? 1 : 2,
+            decoration: InputDecoration(hintText: hint),
+          ),
+        ),
+      ),
+    );
+    textCtrl.dispose();
+  }
+
+  Future<void> _selectStorageDialog(
+    BuildContext context, {
+    required String kind,
+    required String title,
+    required String currentTarget,
+    required List<String> presets,
+  }) async {
+    final cs = context.colorScheme;
+    final effective = currentTarget.isEmpty ? presets.first : currentTarget;
+    await showFloatingDialog<void>(
+      context: context,
+      child: Center(
+        child: AlertDialog(
+          title: title,
+          actions: [
+            if (Platform.isAndroid)
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  controller.pickStorageDirectory(kind);
+                },
+                child: const Text('选择其他文件夹…'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+          child: Builder(
+            builder: (ctx) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < presets.length; i++) ...[
+                  if (i > 0) const Divider(height: 1),
+                  Card(
+                    fill: const Color(0x00000000),
+                    padding: EdgeInsets.zero,
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      controller.setStorageTarget(kind, presets[i]);
+                    },
+                    child: ListRow(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      title: Text(presets[i]),
+                      trailing: effective == presets[i]
+                          ? Text(
+                              '当前',
+                              style: AppTextStyle.caption1
+                                  .of(ctx, emphasized: true)
+                                  .copyWith(color: cs.primary),
+                            )
+                          : null,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  AppSettings _copy(
+    AppSettings s, {
+    String? preferredQuality,
+    int? maxConcurrent,
+    int? maxRetries,
+    String? proxyUrl,
+    String? xCookie,
+    bool? downloadImages,
+    bool? downloadGifs,
+    String? fxApiBase,
+    String? vxApiBase,
+    bool? enableGraphqlFallback,
+    String? graphqlQueryId,
+    bool? enableHtmlMetaFallback,
+    String? moviesDir,
+    String? picturesDir,
+  }) => copyAppSettings(
+    s,
+    preferredQuality: preferredQuality,
+    maxConcurrent: maxConcurrent,
+    maxRetries: maxRetries,
+    proxyUrl: proxyUrl,
+    xCookie: xCookie,
+    downloadImages: downloadImages,
+    downloadGifs: downloadGifs,
+    fxApiBase: fxApiBase,
+    vxApiBase: vxApiBase,
+    enableGraphqlFallback: enableGraphqlFallback,
+    graphqlQueryId: graphqlQueryId,
+    enableHtmlMetaFallback: enableHtmlMetaFallback,
+    moviesDir: moviesDir,
+    picturesDir: picturesDir,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final ctrl = controller;
+    final s = ctrl.settings;
+    final topInset = context.contentTopPadding;
+    final bottomInset = NavigationDock.insetOf(context) + 16;
+
+    return PrismScaffold(
+      bar: const PrismPageBar(title: Text('设置')),
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
+        children: [
+          _SectionLabel('下载策略'),
+          Card(
+            radius: 18,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                ListRow(
+                  leading: const GlyphBadge(
+                    glyph: AppGlyphs.video,
+                    tone: GlyphTone.data,
+                  ),
+                  title: const Text('默认画质'),
+                  trailing: Text(switch (s.preferredQuality) {
+                    '720p' => '720p',
+                    '480p' => '480p',
+                    _ => '最高',
+                  }),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: SegmentedControl<String>(
+                    segments: const [
+                      ('best', '最高码率'),
+                      ('720p', '720p'),
+                      ('480p', '480p'),
+                    ],
+                    value: s.preferredQuality,
+                    onChanged: (id) => ctrl.updateSettings(
+                      _copy(s, preferredQuality: id),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('下载 GIF（MP4）'),
+                  trailing: Switch(
+                    value: s.downloadGifs,
+                    onChanged: (v) =>
+                        ctrl.updateSettings(_copy(s, downloadGifs: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('下载推文图片'),
+                  trailing: Switch(
+                    value: s.downloadImages,
+                    onChanged: (v) =>
+                        ctrl.updateSettings(_copy(s, downloadImages: v)),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('最大并发下载'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: s.maxConcurrent > 1
+                            ? () => ctrl.updateSettings(
+                                _copy(s, maxConcurrent: s.maxConcurrent - 1),
+                              )
+                            : null,
+                        child: const Text('−'),
+                      ),
+                      Text(
+                        '${s.maxConcurrent}',
+                        style: AppTextStyle.headline.of(context),
+                      ),
+                      TextButton(
+                        onPressed: s.maxConcurrent < 6
+                            ? () => ctrl.updateSettings(
+                                _copy(s, maxConcurrent: s.maxConcurrent + 1),
+                              )
+                            : null,
+                        child: const Text('+'),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('失败自动重试'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: s.maxRetries > 0
+                            ? () => ctrl.updateSettings(
+                                _copy(s, maxRetries: s.maxRetries - 1),
+                              )
+                            : null,
+                        child: const Text('−'),
+                      ),
+                      Text(
+                        '${s.maxRetries}',
+                        style: AppTextStyle.headline.of(context),
+                      ),
+                      TextButton(
+                        onPressed: s.maxRetries < 5
+                            ? () => ctrl.updateSettings(
+                                _copy(s, maxRetries: s.maxRetries + 1),
+                              )
+                            : null,
+                        child: const Text('+'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionLabel('网络与授权'),
+          Card(
+            radius: 18,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: () => _editTextDialog(
+                    context,
+                    title: 'HTTP / SOCKS5 代理',
+                    hint: '留空使用系统网络，例：http://127.0.0.1:7890',
+                    initialValue: s.proxyUrl,
+                    onSave: (v) => ctrl.updateSettings(_copy(s, proxyUrl: v)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    leading: const GlyphBadge(
+                      glyph: AppGlyphs.link,
+                      tone: GlyphTone.connection,
+                    ),
+                    title: const Text('代理地址'),
+                    subtitle: Text(s.proxyUrl.isEmpty ? '跟随系统' : s.proxyUrl),
+                  ),
+                ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: () => _editTextDialog(
+                    context,
+                    title: 'X Cookie',
+                    hint: 'auth_token=...; ct0=...',
+                    initialValue: s.xCookie,
+                    obscure: true,
+                    onSave: (v) => ctrl.updateSettings(_copy(s, xCookie: v)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    leading: const GlyphBadge(
+                      glyph: AppGlyphs.shield,
+                      tone: GlyphTone.settings,
+                    ),
+                    title: const Text('X Cookie'),
+                    subtitle: Text(s.xCookie.isEmpty ? '未设置' : '已配置'),
+                  ),
+                ),
+                if (Platform.isAndroid) ...[
+                  const Divider(height: 1),
+                  Card(
+                    fill: const Color(0x00000000),
+                    onPressed: ctrl.requestNotificationPermission,
+                    padding: EdgeInsets.zero,
+                    child: ListRow(
+                      title: const Text('通知权限'),
+                      trailing: Text(
+                        ctrl.notificationGranted ? '已开启' : '去授权',
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: ctrl.notificationGranted
+                                  ? cs.primary
+                                  : cs.error,
+                            ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionLabel('解析源'),
+          Card(
+            radius: 18,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: () => _editTextDialog(
+                    context,
+                    title: 'FxTwitter 实例地址',
+                    hint: 'https://api.fxtwitter.com',
+                    initialValue: s.fxApiBase,
+                    onSave: (v) => ctrl.updateSettings(_copy(s, fxApiBase: v)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    title: const Text('FxTwitter 实例地址'),
+                    subtitle: Text(s.fxApiBase.isEmpty ? '默认' : s.fxApiBase),
+                  ),
+                ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: () => _editTextDialog(
+                    context,
+                    title: 'VxTwitter 实例地址',
+                    hint: 'https://api.vxtwitter.com',
+                    initialValue: s.vxApiBase,
+                    onSave: (v) => ctrl.updateSettings(_copy(s, vxApiBase: v)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    title: const Text('VxTwitter 实例地址'),
+                    subtitle: Text(s.vxApiBase.isEmpty ? '默认' : s.vxApiBase),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('GraphQL 直连兜底'),
+                  trailing: Switch(
+                    value: s.enableGraphqlFallback,
+                    onChanged: (v) => ctrl.updateSettings(
+                      _copy(s, enableGraphqlFallback: v),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  onPressed: () => _editTextDialog(
+                    context,
+                    title: 'GraphQL queryId',
+                    hint: 'zAz9764BcLZOJ0JU2wrd1A',
+                    initialValue: s.graphqlQueryId,
+                    onSave: (v) =>
+                        ctrl.updateSettings(_copy(s, graphqlQueryId: v)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  child: ListRow(
+                    title: const Text('GraphQL queryId'),
+                    subtitle: Text(
+                      s.graphqlQueryId.isEmpty ? '默认' : s.graphqlQueryId,
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListRow(
+                  title: const Text('HTML Meta 兜底'),
+                  trailing: Switch(
+                    value: s.enableHtmlMetaFallback,
+                    onChanged: (v) => ctrl.updateSettings(
+                      _copy(s, enableHtmlMetaFallback: v),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionLabel('外观与主题'),
+          Card(
+            radius: 18,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const GlyphBadge(
+                      glyph: AppGlyphs.palette,
+                      tone: GlyphTone.settings,
+                    ),
+                    const SizedBox(width: 12),
+                    Text('深浅模式', style: AppTextStyle.headline.of(context)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SegmentedControl<ThemeMode>(
+                  segments: const [
+                    (ThemeMode.system, '跟随系统'),
+                    (ThemeMode.light, '浅色'),
+                    (ThemeMode.dark, '深色'),
+                  ],
+                  value: ctrl.themeMode,
+                  onChanged: ctrl.setThemeMode,
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '动画效果',
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 10),
+                SegmentedControl<int>(
+                  segments: const [
+                    (0, '简洁'),
+                    (1, '标准'),
+                    (2, '极致'),
+                  ],
+                  value: ctrl.effectLevel,
+                  onChanged: ctrl.setEffectLevel,
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '主题色',
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    for (final opt in AppController.seedOptions)
+                      GestureDetector(
+                        onTap: () => ctrl.setSeedColor(opt.color),
+                        child: Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: Color(opt.color),
+                            shape: BoxShape.circle,
+                            border: ctrl.seedColorValue == opt.color
+                                ? Border.all(color: cs.onSurface, width: 2.5)
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          _SectionLabel('存储位置'),
+          Card(
+            radius: 18,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                Card(
+                  fill: const Color(0x00000000),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => _selectStorageDialog(
+                    context,
+                    kind: 'video',
+                    title: '视频 / GIF 目录',
+                    currentTarget: s.moviesDir,
+                    presets: const [
+                      'Movies/PrismX',
+                      'DCIM/PrismX',
+                      'Download/PrismX',
+                    ],
+                  ),
+                  child: ListRow(
+                    leading: const GlyphBadge(
+                      glyph: AppGlyphs.folder,
+                      tone: GlyphTone.system,
+                    ),
+                    title: const Text('视频 / GIF 目录'),
+                    subtitle: Text(ctrl.storageMoviesPath),
+                  ),
+                ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => _selectStorageDialog(
+                    context,
+                    kind: 'image',
+                    title: '图片目录',
+                    currentTarget: s.picturesDir,
+                    presets: const [
+                      'Pictures/PrismX',
+                      'DCIM/PrismX',
+                      'Download/PrismX',
+                    ],
+                  ),
+                  child: ListRow(
+                    leading: const GlyphBadge(
+                      glyph: AppGlyphs.image,
+                      tone: GlyphTone.system,
+                    ),
+                    title: const Text('图片目录'),
+                    subtitle: Text(ctrl.storagePicturesPath),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+      child: Text(
+        text,
+        style: AppTextStyle.subheadline
+            .of(context, emphasized: true)
+            .copyWith(color: context.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
