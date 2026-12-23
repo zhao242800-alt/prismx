@@ -90,6 +90,10 @@ class AppController extends ChangeNotifier {
 
   bool initialized = false;
   bool notificationGranted = true;
+  bool liveUpdateSupported = false;
+  bool canPostPromoted = false;
+  bool canShowFocus = false;
+  int focusProtocol = 0;
   String? initError;
   String storageMoviesPath = 'Movies/PrismX';
   String storagePicturesPath = 'Pictures/PrismX';
@@ -173,6 +177,7 @@ class AppController extends ChangeNotifier {
       _eventSub = api.subscribeEvents().listen(_handleTaskEvent);
 
       notificationGranted = await Permission.notification.isGranted;
+      await _loadLiveUpdateStatus();
 
       initialized = true;
       _notifySettings();
@@ -255,6 +260,7 @@ class AppController extends ChangeNotifier {
       return false;
     }
     try {
+      await _ensureDownloadService();
       await api.submitUrl(rawText: trimmed);
       if (detectedClipboardUrl != null &&
           trimmed.contains(detectedClipboardUrl!)) {
@@ -272,10 +278,29 @@ class AppController extends ChangeNotifier {
 
   Future<void> retry(String taskId) async {
     try {
+      await _ensureDownloadService();
       await api.retryTask(taskId: taskId);
       await refreshAll();
     } catch (e) {
       onBanner?.call('重试失败：$e', BannerLevel.error);
+    }
+  }
+
+  Future<void> pause(String taskId) async {
+    try {
+      await _channel.invokeMethod('pauseTask', {'taskId': taskId});
+      await refreshAll();
+    } catch (e) {
+      onBanner?.call('暂停失败：$e', BannerLevel.error);
+    }
+  }
+
+  Future<void> resume(String taskId) async {
+    try {
+      await _channel.invokeMethod('resumeTask', {'taskId': taskId});
+      await refreshAll();
+    } catch (e) {
+      onBanner?.call('继续失败：$e', BannerLevel.error);
     }
   }
 
@@ -343,6 +368,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> redownload(DownloadTask task) async {
     try {
+      await _ensureDownloadService();
       await api.submitUrl(rawText: task.sourceUrl);
       await refreshAll();
     } catch (e) {
@@ -431,9 +457,47 @@ class AppController extends ChangeNotifier {
     await prefs.setInt(_prefEffectLevel, clamped);
   }
 
+  Future<void> _ensureDownloadService() async {
+    try {
+      await _channel.invokeMethod('ensureDownloadService');
+    } catch (_) {}
+  }
+
+  Future<bool> _loadLiveUpdateStatus() async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'getLiveUpdateStatus',
+      );
+      if (res == null) return false;
+      final nextSupported = res['supported'] == true;
+      final nextPromoted = res['canPostPromoted'] == true;
+      final nextFocus = res['canShowFocus'] == true;
+      final nextProto = (res['focusProtocol'] as num?)?.toInt() ?? 0;
+      final changed =
+          nextSupported != liveUpdateSupported ||
+          nextPromoted != canPostPromoted ||
+          nextFocus != canShowFocus ||
+          nextProto != focusProtocol;
+      liveUpdateSupported = nextSupported;
+      canPostPromoted = nextPromoted;
+      canShowFocus = nextFocus;
+      focusProtocol = nextProto;
+      return changed;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openLiveUpdateSettings() async {
+    try {
+      await _channel.invokeMethod('openLiveUpdateSettings');
+    } catch (_) {}
+  }
+
   Future<void> refreshNotificationPermission() async {
     final granted = await Permission.notification.isGranted;
-    if (granted != notificationGranted) {
+    final liveChanged = await _loadLiveUpdateStatus();
+    if (granted != notificationGranted || liveChanged) {
       notificationGranted = granted;
       _notifySettings();
     }

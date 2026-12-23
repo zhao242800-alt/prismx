@@ -250,6 +250,7 @@ class _ActiveTaskCard extends StatelessWidget {
         task.status == 'queued' ||
         task.status == 'parsing' ||
         task.status == 'downloading';
+    final isPaused = task.status == 'paused';
     final isFailed = task.status == 'failed';
     final isCancelled = task.status == 'cancelled';
     final title = task.author.isNotEmpty ? '@${task.author}' : '正在识别推文…';
@@ -308,10 +309,10 @@ class _ActiveTaskCard extends StatelessWidget {
               ),
             ],
           ),
-          if (isRunning) ...[
+          if (isRunning || isPaused) ...[
             const SizedBox(height: 12),
             LinearProgressIndicator(
-              value: task.status == 'downloading' && total > 0
+              value: (isPaused || (task.status == 'downloading' && total > 0))
                   ? task.progress.clamp(0.0, 1.0)
                   : null,
               minHeight: 5,
@@ -322,6 +323,8 @@ class _ActiveTaskCard extends StatelessWidget {
                 Text(
                       total > 0
                           ? '${formatBytes(downloaded)} / ${formatBytes(total)} (${(task.progress * 100).round()}%)'
+                          : isPaused
+                          ? '已暂停 (${formatBytes(downloaded)})'
                           : task.status == 'downloading'
                           ? '正在下载… (${formatBytes(downloaded)})'
                           : task.status == 'parsing'
@@ -332,7 +335,7 @@ class _ActiveTaskCard extends StatelessWidget {
                       .copyWith(color: cs.onSurfaceVariant),
                 ),
                 const Spacer(),
-                if (speed > 0)
+                if (!isPaused && speed > 0)
                   Text(
                     formatSpeed(speed),
                     style: AppTextStyle.caption1
@@ -357,11 +360,28 @@ class _ActiveTaskCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (isRunning)
+              if (isRunning) ...[
                 TextButton(
                   onPressed: () => controller.cancel(task.id),
                   child: const Text('取消'),
                 ),
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: () => controller.pause(task.id),
+                  child: const Text('暂停'),
+                ),
+              ],
+              if (isPaused) ...[
+                TextButton(
+                  onPressed: () => controller.cancel(task.id),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 6),
+                FilledButton(
+                  onPressed: () => controller.resume(task.id),
+                  child: const Text('继续'),
+                ),
+              ],
               if (isFailed || isCancelled) ...[
                 TextButton(
                   onPressed: () =>

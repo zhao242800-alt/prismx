@@ -39,6 +39,7 @@ String statusLabel(String status) => switch (status) {
   'queued' => '排队中',
   'parsing' => '解析中',
   'downloading' => '下载中',
+  'paused' => '已暂停',
   'completed' => '已完成',
   'skipped' => '已存在',
   'failed' => '失败',

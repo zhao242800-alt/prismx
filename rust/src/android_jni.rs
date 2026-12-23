@@ -120,6 +120,34 @@ pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeRetryTask(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_prismx_app_NativeBridge_nativePauseTask(
+    mut env: JNIEnv,
+    _class: JClass,
+    task_id: JString,
+) {
+    let Ok(id): Result<String, _> = env.get_string(&task_id).map(|s| s.into()) else {
+        return;
+    };
+    if let Some(core) = AppCore::global() {
+        let _ = core.pause_task(&id);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeResumeTask(
+    mut env: JNIEnv,
+    _class: JClass,
+    task_id: JString,
+) {
+    let Ok(id): Result<String, _> = env.get_string(&task_id).map(|s| s.into()) else {
+        return;
+    };
+    if let Some(core) = AppCore::global() {
+        let _ = core.resume_task(id);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeCancelTask(
     mut env: JNIEnv,
     _class: JClass,

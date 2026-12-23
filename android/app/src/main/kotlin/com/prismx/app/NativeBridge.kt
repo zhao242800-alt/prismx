@@ -45,6 +45,12 @@ object NativeBridge {
     private external fun nativeRetryTask(taskId: String)
 
     @JvmStatic
+    private external fun nativePauseTask(taskId: String)
+
+    @JvmStatic
+    private external fun nativeResumeTask(taskId: String)
+
+    @JvmStatic
     private external fun nativeCancelTask(taskId: String)
 
     @JvmStatic
@@ -106,6 +112,14 @@ object NativeBridge {
 
     fun retryTask(taskId: String) {
         if (ensureLoaded()) nativeRetryTask(taskId)
+    }
+
+    fun pauseTask(taskId: String) {
+        if (ensureLoaded()) nativePauseTask(taskId)
+    }
+
+    fun resumeTask(taskId: String) {
+        if (ensureLoaded()) nativeResumeTask(taskId)
     }
 
     fun cancelTask(taskId: String) {

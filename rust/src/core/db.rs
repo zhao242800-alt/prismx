@@ -152,7 +152,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
             "SELECT {TASK_COLUMNS} FROM tasks
-             WHERE status IN ('queued','parsing','downloading','failed','cancelled','skipped')
+             WHERE status IN ('queued','parsing','downloading','paused','failed','cancelled','skipped')
              ORDER BY created_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;

@@ -283,6 +283,34 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (ctrl.liveUpdateSupported) ...[
+                  const Divider(height: 1),
+                  Card(
+                    fill: const Color(0x00000000),
+                    onPressed: ctrl.openLiveUpdateSettings,
+                    padding: EdgeInsets.zero,
+                    child: ListRow(
+                      title: const Text('超级岛 / 实时更新'),
+                      subtitle: Text(
+                        (ctrl.canPostPromoted || ctrl.canShowFocus)
+                            ? '已授权系统实时进度展示'
+                            : '需在系统通知设置中开启「实时更新 / 焦点通知」',
+                      ),
+                      trailing: Text(
+                        (ctrl.canPostPromoted || ctrl.canShowFocus)
+                            ? '已开启'
+                            : '去设置',
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: (ctrl.canPostPromoted || ctrl.canShowFocus)
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

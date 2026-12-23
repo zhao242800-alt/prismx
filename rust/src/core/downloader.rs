@@ -15,6 +15,20 @@ use uuid::Uuid;
 
 pub type NativeEventListener = Box<dyn Fn(TaskEvent) + Send + Sync + 'static>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopSignal {
+    None,
+    Pause,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamOutcome {
+    Completed,
+    Paused,
+    Cancelled,
+}
+
 static CORE_INSTANCE: OnceLock<Arc<AppCore>> = OnceLock::new();
 
 pub struct AppCore {
@@ -25,7 +39,7 @@ pub struct AppCore {
     pub pictures_dir: PathBuf,
     event_tx: broadcast::Sender<TaskEvent>,
     native_listener: RwLock<Option<NativeEventListener>>,
-    cancel_tokens: Mutex<HashMap<String, watch::Sender<bool>>>,
+    cancel_tokens: Mutex<HashMap<String, watch::Sender<StopSignal>>>,
     client_cache: Mutex<Option<(String, Client)>>,
     running_count: Mutex<usize>,
     slot_notify: Notify,
@@ -230,6 +244,10 @@ impl AppCore {
         ) {
             return Ok(());
         }
+        let task_staging = self.data_dir.join("staging").join(&task_id);
+        if task_staging.is_dir() {
+            std::fs::remove_dir_all(task_staging).ok();
+        }
         task.status = TaskStatus::Queued.as_str().to_string();
         task.error_message.clear();
         task.retries = 0;
@@ -268,14 +286,114 @@ impl AppCore {
         Ok(())
     }
 
-    pub fn cancel_task(&self, task_id: &str) -> Result<()> {
+    pub fn pause_task(&self, task_id: &str) -> Result<()> {
         if let Some(tx) = self.cancel_tokens.lock().unwrap().remove(task_id) {
-            let _ = tx.send(true);
+            let _ = tx.send(StopSignal::Pause);
         }
         if let Ok(Some(mut task)) = self.db.get_task(task_id) {
             if matches!(
                 TaskStatus::from_db(&task.status),
                 TaskStatus::Queued | TaskStatus::Parsing | TaskStatus::Downloading
+            ) {
+                task.status = TaskStatus::Paused.as_str().to_string();
+                task.speed_bps = 0;
+                task.updated_at = now_millis();
+                self.db.upsert_task(&task).ok();
+                self.emit(TaskEvent {
+                    task_id: task.id.clone(),
+                    status: TaskStatus::Paused.as_str().to_string(),
+                    progress: task.progress,
+                    bytes_downloaded: task.bytes_downloaded,
+                    bytes_total: task.bytes_total,
+                    speed_bps: 0,
+                    title: if task.author.is_empty() {
+                        "已暂停下载".to_string()
+                    } else {
+                        format!("@{} 已暂停", task.author)
+                    },
+                    message: if task.file_name.is_empty() {
+                        task.source_url.clone()
+                    } else {
+                        task.file_name.clone()
+                    },
+                    file_path: String::new(),
+                    media_kind: task.media_kind.clone(),
+                    should_scan_media: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resume_task(self: &Arc<Self>, task_id: String) -> Result<()> {
+        let mut task = self
+            .db
+            .get_task(&task_id)?
+            .ok_or_else(|| anyhow!("找不到任务: {task_id}"))?;
+        let status = TaskStatus::from_db(&task.status);
+        if matches!(
+            status,
+            TaskStatus::Queued | TaskStatus::Parsing | TaskStatus::Downloading
+        ) {
+            return Ok(());
+        }
+        if status != TaskStatus::Paused {
+            return self.retry_task(task_id);
+        }
+        task.status = TaskStatus::Queued.as_str().to_string();
+        task.error_message.clear();
+        task.speed_bps = 0;
+        task.updated_at = now_millis();
+        self.db.upsert_task(&task)?;
+        self.emit(TaskEvent {
+            task_id: task.id.clone(),
+            status: TaskStatus::Queued.as_str().to_string(),
+            progress: task.progress,
+            bytes_downloaded: task.bytes_downloaded,
+            bytes_total: task.bytes_total,
+            speed_bps: 0,
+            title: if task.author.is_empty() {
+                "正在继续下载".to_string()
+            } else {
+                format!("@{} 继续下载", task.author)
+            },
+            message: if task.file_name.is_empty() {
+                "正在恢复下载".to_string()
+            } else {
+                task.file_name.clone()
+            },
+            file_path: String::new(),
+            media_kind: task.media_kind.clone(),
+            should_scan_media: false,
+        });
+
+        let core = self.clone();
+        let has_direct_url = !task.media_url.is_empty();
+        self.runtime.spawn(async move {
+            if has_direct_url {
+                core.run_single_download(task_id).await;
+            } else {
+                core.process_parse_and_download(task_id, true).await;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn cancel_task(&self, task_id: &str) -> Result<()> {
+        if let Some(tx) = self.cancel_tokens.lock().unwrap().remove(task_id) {
+            let _ = tx.send(StopSignal::Cancel);
+        }
+        let task_staging = self.data_dir.join("staging").join(task_id);
+        if task_staging.is_dir() {
+            std::fs::remove_dir_all(task_staging).ok();
+        }
+        if let Ok(Some(mut task)) = self.db.get_task(task_id) {
+            if matches!(
+                TaskStatus::from_db(&task.status),
+                TaskStatus::Queued
+                    | TaskStatus::Parsing
+                    | TaskStatus::Downloading
+                    | TaskStatus::Paused
             ) {
                 task.status = TaskStatus::Cancelled.as_str().to_string();
                 task.speed_bps = 0;
@@ -354,7 +472,7 @@ impl AppCore {
             _ => return,
         };
 
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(StopSignal::None);
         self.cancel_tokens
             .lock()
             .unwrap()
@@ -397,7 +515,7 @@ impl AppCore {
         let (canonical_url, parsed) = match parse_res {
             Ok(res) => res,
             Err(e) => {
-                if *cancel_rx.borrow() {
+                if *cancel_rx.borrow() != StopSignal::None {
                     self.cancel_tokens.lock().unwrap().remove(&task_id);
                     return;
                 }
@@ -407,7 +525,7 @@ impl AppCore {
             }
         };
 
-        if *cancel_rx.borrow() {
+        if *cancel_rx.borrow() != StopSignal::None {
             self.cancel_tokens.lock().unwrap().remove(&task_id);
             return;
         }
@@ -522,7 +640,7 @@ impl AppCore {
 
     async fn run_single_download(self: Arc<Self>, task_id: String) {
         let settings = self.db.load_settings().unwrap_or_default();
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(StopSignal::None);
         self.cancel_tokens
             .lock()
             .unwrap()
@@ -546,7 +664,9 @@ impl AppCore {
 
         if let Err(e) = res {
             if let Ok(Some(mut task)) = self.db.get_task(&task_id) {
-                if task.status != TaskStatus::Cancelled.as_str() {
+                if task.status != TaskStatus::Cancelled.as_str()
+                    && task.status != TaskStatus::Paused.as_str()
+                {
                     self.mark_failed(&mut task, e.to_string());
                 }
             }
@@ -556,11 +676,11 @@ impl AppCore {
     async fn acquire_slot_or_cancel(
         &self,
         max_concurrent: usize,
-        cancel_rx: &mut watch::Receiver<bool>,
+        cancel_rx: &mut watch::Receiver<StopSignal>,
     ) -> bool {
         let cap = max_concurrent.clamp(1, 8);
         loop {
-            if *cancel_rx.borrow() {
+            if *cancel_rx.borrow() != StopSignal::None {
                 return false;
             }
             {
@@ -573,7 +693,7 @@ impl AppCore {
             tokio::select! {
                 _ = self.slot_notify.notified() => {}
                 _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() {
+                    if *cancel_rx.borrow() != StopSignal::None {
                         return false;
                     }
                 }
@@ -585,14 +705,17 @@ impl AppCore {
         &self,
         task_id: &str,
         settings: &AppSettings,
-        cancel_rx: &mut watch::Receiver<bool>,
+        cancel_rx: &mut watch::Receiver<StopSignal>,
     ) -> Result<()> {
         let mut task = self
             .db
             .get_task(task_id)?
             .ok_or_else(|| anyhow!("任务不存在"))?;
 
-        if task.status == TaskStatus::Cancelled.as_str() || *cancel_rx.borrow() {
+        if task.status == TaskStatus::Cancelled.as_str()
+            || task.status == TaskStatus::Paused.as_str()
+            || *cancel_rx.borrow() != StopSignal::None
+        {
             return Ok(());
         }
 
@@ -600,7 +723,7 @@ impl AppCore {
         let max_attempts = (settings.max_retries.max(0) + 1) as usize;
 
         for attempt in 1..=max_attempts {
-            if *cancel_rx.borrow() {
+            if *cancel_rx.borrow() != StopSignal::None {
                 return Ok(());
             }
 
@@ -611,7 +734,7 @@ impl AppCore {
             self.db.upsert_task(&task).ok();
 
             match self.stream_to_file(&client, &mut task, cancel_rx).await {
-                Ok(()) => {
+                Ok(StreamOutcome::Completed) => {
                     // Best-effort local thumbnail download
                     if !task.thumb_url.is_empty() && task.local_thumb_path.is_empty() {
                         if let Ok(tp) = self
@@ -641,8 +764,11 @@ impl AppCore {
                     });
                     return Ok(());
                 }
+                Ok(StreamOutcome::Paused | StreamOutcome::Cancelled) => {
+                    return Ok(());
+                }
                 Err(e) => {
-                    if *cancel_rx.borrow() {
+                    if *cancel_rx.borrow() != StopSignal::None {
                         return Ok(());
                     }
                     if attempt < max_attempts {
@@ -670,7 +796,7 @@ impl AppCore {
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                             _ = cancel_rx.changed() => {
-                                if *cancel_rx.borrow() {
+                                if *cancel_rx.borrow() != StopSignal::None {
                                     return Ok(());
                                 }
                             }
@@ -688,8 +814,8 @@ impl AppCore {
         &self,
         client: &Client,
         task: &mut DownloadTask,
-        cancel_rx: &mut watch::Receiver<bool>,
-    ) -> Result<()> {
+        cancel_rx: &mut watch::Receiver<StopSignal>,
+    ) -> Result<StreamOutcome> {
         // Always stage in an isolated per-task directory inside app-private data_dir
         let staging_dir = self.data_dir.join("staging").join(&task.id);
         tokio::fs::create_dir_all(&staging_dir).await?;
@@ -701,28 +827,95 @@ impl AppCore {
         let part_path = staging_dir.join(format!("{}.part", task.id));
         let staged_file = staging_dir.join(&file_name);
 
-        #[cfg(target_os = "android")]
-        log::info!("PrismX downloading media url={}", task.media_url);
+        let existing_len = tokio::fs::metadata(&part_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
 
-        let resp = tokio::select! {
-            res = client.get(&task.media_url).header("Referer", "https://x.com/").send() => res?,
-            _ = cancel_rx.changed() => return Err(anyhow!("已取消")),
-        };
-        if !resp.status().is_success() {
-            return Err(anyhow!("下载请求失败: HTTP {}", resp.status()));
+        #[cfg(target_os = "android")]
+        log::info!(
+            "PrismX downloading media url={} resume_from={}",
+            task.media_url,
+            existing_len
+        );
+
+        let mut req = client.get(&task.media_url).header("Referer", "https://x.com/");
+        if existing_len > 0 {
+            req = req.header("Range", format!("bytes={existing_len}-"));
         }
 
-        let total_size = resp.content_length().unwrap_or(0);
+        let resp = tokio::select! {
+            res = req.send() => res?,
+            _ = cancel_rx.changed() => {
+                let sig = *cancel_rx.borrow();
+                return match sig {
+                    StopSignal::Pause => Ok(StreamOutcome::Paused),
+                    _ => {
+                        tokio::fs::remove_file(&part_path).await.ok();
+                        Ok(StreamOutcome::Cancelled)
+                    }
+                };
+            }
+        };
+
+        let status = resp.status();
+        let (mut file, mut downloaded, total_size) = if existing_len > 0
+            && status == reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            let total = resp
+                .content_length()
+                .map(|rem| existing_len + rem)
+                .unwrap_or(task.bytes_total);
+            let f = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&part_path)
+                .await?;
+            (f, existing_len, total)
+        } else if existing_len > 0
+            && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+            && task.bytes_total > 0
+            && existing_len >= task.bytes_total
+        {
+            // Already downloaded in full before pause
+            tokio::fs::rename(&part_path, &staged_file).await?;
+            task.file_path = staged_file.to_string_lossy().to_string();
+            task.bytes_downloaded = existing_len;
+            return Ok(StreamOutcome::Completed);
+        } else {
+            if !status.is_success() {
+                return Err(anyhow!("下载请求失败: HTTP {status}"));
+            }
+            let total = resp.content_length().unwrap_or(0);
+            let f = tokio::fs::File::create(&part_path).await?;
+            (f, 0u64, total)
+        };
+
+        let sig = *cancel_rx.borrow();
+        if sig != StopSignal::None {
+            drop(file);
+            return Ok(if sig == StopSignal::Pause {
+                StreamOutcome::Paused
+            } else {
+                tokio::fs::remove_file(&part_path).await.ok();
+                StreamOutcome::Cancelled
+            });
+        }
+
+        let initial_progress = if total_size > 0 {
+            (downloaded as f64 / total_size as f64).clamp(0.0, 0.99)
+        } else {
+            0.0
+        };
         task.bytes_total = total_size;
-        task.bytes_downloaded = 0;
-        task.progress = 0.0;
+        task.bytes_downloaded = downloaded;
+        task.progress = initial_progress;
         task.updated_at = now_millis();
         self.db.upsert_task(task).ok();
         self.emit(TaskEvent {
             task_id: task.id.clone(),
             status: TaskStatus::Downloading.as_str().to_string(),
-            progress: 0.0,
-            bytes_downloaded: 0,
+            progress: initial_progress,
+            bytes_downloaded: downloaded,
             bytes_total: total_size,
             speed_bps: 0,
             title: format!("@{} 下载中", task.author),
@@ -732,19 +925,35 @@ impl AppCore {
             should_scan_media: false,
         });
 
-        let mut file = tokio::fs::File::create(&part_path).await?;
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
-        let mut last_bytes = 0u64;
-        let mut downloaded = 0u64;
+        let mut last_bytes = downloaded;
 
         loop {
             let next_chunk = tokio::select! {
                 c = stream.next() => c,
                 _ = cancel_rx.changed() => {
+                    let sig = *cancel_rx.borrow();
+                    if sig == StopSignal::Pause {
+                        file.flush().await.ok();
+                        drop(file);
+                        let progress = if total_size > 0 {
+                            (downloaded as f64 / total_size as f64).clamp(0.0, 0.99)
+                        } else {
+                            task.progress
+                        };
+                        task.bytes_downloaded = downloaded;
+                        task.bytes_total = total_size;
+                        task.progress = progress;
+                        task.speed_bps = 0;
+                        task.status = TaskStatus::Paused.as_str().to_string();
+                        task.updated_at = now_millis();
+                        self.db.upsert_task(task).ok();
+                        return Ok(StreamOutcome::Paused);
+                    }
                     drop(file);
                     tokio::fs::remove_file(&part_path).await.ok();
-                    return Err(anyhow!("已取消"));
+                    return Ok(StreamOutcome::Cancelled);
                 }
             };
             let Some(chunk) = next_chunk else {
@@ -753,8 +962,8 @@ impl AppCore {
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
+                    file.flush().await.ok();
                     drop(file);
-                    tokio::fs::remove_file(&part_path).await.ok();
                     return Err(e.into());
                 }
             };
@@ -767,6 +976,9 @@ impl AppCore {
 
             let elapsed = last_emit.elapsed();
             if elapsed >= Duration::from_millis(250) {
+                if *cancel_rx.borrow() != StopSignal::None {
+                    continue;
+                }
                 let speed = ((downloaded.saturating_sub(last_bytes)) as f64
                     / elapsed.as_secs_f64().max(0.05)) as u64;
                 last_bytes = downloaded;
@@ -835,7 +1047,7 @@ impl AppCore {
         if task.bytes_total == 0 {
             task.bytes_total = downloaded;
         }
-        Ok(())
+        Ok(StreamOutcome::Completed)
     }
 
     async fn download_thumbnail(&self, client: &Client, task_id: &str, url: &str) -> Result<String> {

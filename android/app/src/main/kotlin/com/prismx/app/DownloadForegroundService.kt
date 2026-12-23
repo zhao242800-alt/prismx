@@ -27,21 +27,55 @@ class DownloadForegroundService : Service(), NativeEventCallback {
     companion object {
         const val ACTION_ENQUEUE = "com.prismx.app.ACTION_ENQUEUE"
         const val ACTION_RETRY = "com.prismx.app.ACTION_RETRY"
+        const val ACTION_PAUSE = "com.prismx.app.ACTION_PAUSE"
+        const val ACTION_RESUME = "com.prismx.app.ACTION_RESUME"
         const val ACTION_CANCEL = "com.prismx.app.ACTION_CANCEL"
+        const val ACTION_ATTACH = "com.prismx.app.ACTION_ATTACH"
         const val EXTRA_RAW_TEXT = "extra_raw_text"
         const val EXTRA_TASK_ID = "extra_task_id"
 
+        private const val CHANNEL_LIVE_PROGRESS = "prismx_live_progress"
         private const val CHANNEL_PROGRESS = "prismx_downloads_progress"
         private const val CHANNEL_RESULT = "prismx_downloads_result"
         private const val SUMMARY_ID = 1001
+        private const val COMPLETION_HOLD_MS = 3000L
+        private const val SUMMARY_PROGRESS_MIN_INTERVAL_MS = 1000L
     }
 
+    private data class ActiveTaskState(
+        val taskId: String,
+        val status: String,
+        val progress: Double,
+        val bytesDownloaded: Long,
+        val bytesTotal: Long,
+        val title: String,
+        val message: String
+    )
+
     private lateinit var nm: NotificationManager
-    private val activeTaskIds = ConcurrentHashMap.newKeySet<String>()
+    private val activeTasks = ConcurrentHashMap<String, ActiveTaskState>()
+    private val pausedTasks = ConcurrentHashMap<String, ActiveTaskState>()
+    private val userPausedIds = ConcurrentHashMap.newKeySet<String>()
     private val taskNotifIds = ConcurrentHashMap<String, Int>()
+    private val subTaskNotifyTimes = ConcurrentHashMap<String, Long>()
     private val nextNotifId = AtomicInteger(2000)
     private val commitExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var inForeground = false
+    @Volatile
+    private var loggedLiveDiag = false
+    @Volatile
+    private var holdingCompletion = false
+    @Volatile
+    private var lastSummaryNotifyAtMs = 0L
+    @Volatile
+    private var lastSummarySignature = ""
+    private val deferredIdleStop = Runnable { stopSelfIfIdle() }
+    private val completionHoldStop = Runnable {
+        holdingCompletion = false
+        stopSelfIfIdle()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -49,10 +83,11 @@ class DownloadForegroundService : Service(), NativeEventCallback {
         createChannels()
         NativeBridge.ensureInit(this)
         NativeBridge.registerCallback(this)
-        startForegroundSafely(buildSummaryNotification("PrismX 正在准备下载..."))
+        startForegroundSafely(buildSummaryNotification("PrismX 正在准备下载...", "准备中", 0, true, emptyList()))
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         NativeBridge.clearCallback(this)
         commitExecutor.shutdown()
         super.onDestroy()
@@ -67,35 +102,84 @@ class DownloadForegroundService : Service(), NativeEventCallback {
             return START_NOT_STICKY
         }
         NativeBridge.registerCallback(this)
+        mainHandler.removeCallbacks(deferredIdleStop)
 
         when (intent?.action) {
+            ACTION_ATTACH -> {
+                if (activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()) {
+                    cancelCompletionHold()
+                    updateSummaryNotification()
+                } else if (!holdingCompletion) {
+                    mainHandler.postDelayed(deferredIdleStop, 5000L)
+                }
+                return START_NOT_STICKY
+            }
             ACTION_ENQUEUE -> {
+                cancelCompletionHold()
                 val raw = intent.getStringExtra(EXTRA_RAW_TEXT) ?: ""
                 if (raw.isNotBlank()) {
                     val res = NativeBridge.enqueueText(raw)
                     if (!res.startsWith("OK:")) {
                         val err = res.removePrefix("ERR:")
                         postResultNotification("err_${System.currentTimeMillis()}", "未识别到 X 链接", err, null, null, null)
-                    } else if (activeTaskIds.isNotEmpty()) {
-                        startForegroundSafely(buildSummaryNotification("PrismX 后台下载中 (${activeTaskIds.size})"))
+                    } else if (activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()) {
+                        updateSummaryNotification()
                     }
                 }
             }
             ACTION_RETRY -> {
+                cancelCompletionHold()
                 val tid = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
                 if (tid.isNotBlank()) {
+                    userPausedIds.remove(tid)
                     NativeBridge.retryTask(tid)
-                    if (activeTaskIds.isNotEmpty()) {
-                        startForegroundSafely(buildSummaryNotification("PrismX 正在重试 (${activeTaskIds.size})"))
+                    if (activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()) {
+                        updateSummaryNotification(force = true)
+                    }
+                }
+            }
+            ACTION_PAUSE -> {
+                val tid = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
+                if (tid.isNotBlank()) {
+                    userPausedIds.add(tid)
+                    NativeBridge.pauseTask(tid)
+                } else {
+                    for (id in activeTasks.keys.toList()) {
+                        userPausedIds.add(id)
+                        NativeBridge.pauseTask(id)
+                    }
+                }
+            }
+            ACTION_RESUME -> {
+                cancelCompletionHold()
+                val tid = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
+                if (tid.isNotBlank()) {
+                    userPausedIds.remove(tid)
+                    NativeBridge.resumeTask(tid)
+                } else {
+                    for (id in pausedTasks.keys.toList()) {
+                        userPausedIds.remove(id)
+                        NativeBridge.resumeTask(id)
                     }
                 }
             }
             ACTION_CANCEL -> {
                 val tid = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
                 if (tid.isNotBlank()) {
+                    userPausedIds.remove(tid)
                     NativeBridge.cancelTask(tid)
-                    activeTaskIds.remove(tid)
+                    activeTasks.remove(tid)
+                    pausedTasks.remove(tid)
                     nm.cancel(notifIdFor(tid))
+                } else {
+                    val allIds = (activeTasks.keys + pausedTasks.keys).distinct()
+                    for (id in allIds) {
+                        userPausedIds.remove(id)
+                        NativeBridge.cancelTask(id)
+                        activeTasks.remove(id)
+                        pausedTasks.remove(id)
+                        nm.cancel(notifIdFor(id))
+                    }
                 }
             }
         }
@@ -118,29 +202,51 @@ class DownloadForegroundService : Service(), NativeEventCallback {
     ) {
         when (status) {
             "queued", "parsing", "downloading" -> {
-                activeTaskIds.add(taskId)
-                val pct = (progress * 100.0).toInt().coerceIn(0, 100)
-                val cancelIntent = Intent(this, DownloadForegroundService::class.java).apply {
-                    action = ACTION_CANCEL
-                    putExtra(EXTRA_TASK_ID, taskId)
+                if (status == "downloading" && userPausedIds.contains(taskId)) {
+                    return
                 }
-                val cancelPi = PendingIntent.getService(
-                    this,
-                    taskId.hashCode(),
-                    cancelIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                if (status == "queued") {
+                    userPausedIds.remove(taskId)
+                }
+                cancelCompletionHold()
+                mainHandler.removeCallbacks(deferredIdleStop)
+                val prev = activeTasks[taskId]
+                val wasPaused = pausedTasks.remove(taskId) != null
+                val nextState = ActiveTaskState(
+                    taskId = taskId,
+                    status = status,
+                    progress = progress,
+                    bytesDownloaded = bytesDownloaded,
+                    bytesTotal = bytesTotal,
+                    title = title,
+                    message = message
                 )
-                val builder = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-                    .setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle(title)
-                    .setContentText(message)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setProgress(100, pct, status == "parsing" || bytesTotal == 0L)
-                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", cancelPi)
-                    .setContentIntent(openAppPendingIntent())
-                nm.notify(notifIdFor(taskId), builder.build())
-                startForegroundSafely(buildSummaryNotification("PrismX 后台下载中 (${activeTaskIds.size})"))
+                activeTasks[taskId] = nextState
+                val stateChanged = wasPaused || prev == null || prev.status != status
+                updateSummaryNotification(force = stateChanged)
+                if (activeTasks.size + pausedTasks.size > 1) {
+                    postSubTaskNotification(nextState, force = stateChanged)
+                }
+            }
+            "paused" -> {
+                userPausedIds.add(taskId)
+                cancelCompletionHold()
+                mainHandler.removeCallbacks(deferredIdleStop)
+                activeTasks.remove(taskId)
+                val pausedState = ActiveTaskState(
+                    taskId = taskId,
+                    status = "paused",
+                    progress = progress,
+                    bytesDownloaded = bytesDownloaded,
+                    bytesTotal = bytesTotal,
+                    title = title,
+                    message = message
+                )
+                pausedTasks[taskId] = pausedState
+                updateSummaryNotification(force = true)
+                if (activeTasks.size + pausedTasks.size > 1) {
+                    postSubTaskNotification(pausedState, force = true)
+                }
             }
             "completed" -> {
                 commitExecutor.execute {
@@ -155,26 +261,40 @@ class DownloadForegroundService : Service(), NativeEventCallback {
                             Log.e("PrismX", "commitToGallery failed", t)
                         }
                     }
-                    activeTaskIds.remove(taskId)
+                    userPausedIds.remove(taskId)
+                    activeTasks.remove(taskId)
+                    pausedTasks.remove(taskId)
                     nm.cancel(notifIdFor(taskId))
                     postResultNotification(taskId, title, message, finalPath, mediaKind, null)
-                    mainHandler.post { stopSelfIfIdle() }
+                    mainHandler.post {
+                        if (activeTasks.isEmpty() && pausedTasks.isEmpty()) {
+                            showCompletedOnIsland(taskId, title, message, finalPath, mediaKind)
+                        } else {
+                            updateSummaryNotification(force = true)
+                        }
+                    }
                 }
             }
             "skipped" -> {
-                activeTaskIds.remove(taskId)
+                userPausedIds.remove(taskId)
+                activeTasks.remove(taskId)
+                pausedTasks.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
                 postResultNotification(taskId, title, message, filePath.ifBlank { null }, mediaKind.ifBlank { null }, null)
                 mainHandler.post { stopSelfIfIdle() }
             }
             "failed" -> {
-                activeTaskIds.remove(taskId)
+                userPausedIds.remove(taskId)
+                activeTasks.remove(taskId)
+                pausedTasks.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
                 postResultNotification(taskId, title, message, null, null, taskId)
                 mainHandler.post { stopSelfIfIdle() }
             }
             "cancelled" -> {
-                activeTaskIds.remove(taskId)
+                userPausedIds.remove(taskId)
+                activeTasks.remove(taskId)
+                pausedTasks.remove(taskId)
                 nm.cancel(notifIdFor(taskId))
                 mainHandler.post { stopSelfIfIdle() }
             }
@@ -192,43 +312,18 @@ class DownloadForegroundService : Service(), NativeEventCallback {
         val builder = NotificationCompat.Builder(this, CHANNEL_RESULT)
             .setSmallIcon(
                 if (retryTaskId != null) android.R.drawable.stat_notify_error
-                else android.R.drawable.stat_sys_download_done
+                else R.drawable.ic_island_done
+            )
+            .setColor(
+                if (retryTaskId != null) 0xFFFF3B30.toInt()
+                else SuperIslandHelper.COLOR_COMPLETED
             )
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
 
-        val contentUri: Uri? = if (!filePath.isNullOrBlank()) {
-            if (filePath.startsWith("content://")) {
-                Uri.parse(filePath)
-            } else {
-                val file = File(filePath)
-                if (file.exists()) {
-                    FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                } else {
-                    null
-                }
-            }
-        } else {
-            null
-        }
-        if (contentUri != null) {
-            val mime = if (mediaKind == "image") "image/*" else "video/*"
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val pi = PendingIntent.getActivity(
-                this,
-                key.hashCode(),
-                viewIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.setContentIntent(pi)
-        } else {
-            builder.setContentIntent(openAppPendingIntent())
-        }
+        builder.setContentIntent(viewContentPendingIntent(key, filePath, mediaKind))
 
         if (!retryTaskId.isNullOrBlank()) {
             val retryIntent = Intent(this, DownloadForegroundService::class.java).apply {
@@ -247,15 +342,322 @@ class DownloadForegroundService : Service(), NativeEventCallback {
         nm.notify(notifIdFor(key), builder.build())
     }
 
-    private fun buildSummaryNotification(text: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("PrismX")
-            .setContentText(text)
+    private fun viewContentPendingIntent(
+        key: String,
+        filePath: String?,
+        mediaKind: String?
+    ): PendingIntent {
+        val contentUri: Uri? = if (!filePath.isNullOrBlank()) {
+            if (filePath.startsWith("content://")) {
+                Uri.parse(filePath)
+            } else {
+                val file = File(filePath)
+                if (file.exists()) {
+                    FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+        return if (contentUri != null) {
+            val mime = if (mediaKind == "image") "image/*" else "video/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            PendingIntent.getActivity(
+                this,
+                key.hashCode(),
+                viewIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            openAppPendingIntent()
+        }
+    }
+
+    private fun postSubTaskNotification(task: ActiveTaskState, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && task.status == "downloading") {
+            val last = subTaskNotifyTimes[task.taskId] ?: 0L
+            if ((now - last) < SUMMARY_PROGRESS_MIN_INTERVAL_MS) return
+        }
+        subTaskNotifyTimes[task.taskId] = now
+        val pct = (task.progress * 100.0).toInt().coerceIn(0, 100)
+        val isPaused = task.status == "paused"
+        val builder = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
+            .setSmallIcon(
+                if (isPaused) R.drawable.ic_island_pause
+                else R.drawable.ic_island_download
+            )
+            .setColor(
+                if (isPaused) SuperIslandHelper.COLOR_PAUSED
+                else SuperIslandHelper.COLOR_DOWNLOADING
+            )
+            .setContentTitle(task.title)
+            .setContentText(task.message)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setProgress(100, pct, !isPaused && (task.status != "downloading" || task.bytesTotal == 0L))
             .setContentIntent(openAppPendingIntent())
-            .build()
+
+        if (isPaused) {
+            builder.addAction(R.drawable.ic_island_play, "继续", resumePendingIntent(task.taskId))
+        } else {
+            builder.addAction(R.drawable.ic_island_pause, "暂停", pausePendingIntent(task.taskId))
+        }
+        builder.addAction(R.drawable.ic_island_cancel, "取消", cancelPendingIntent(task.taskId))
+        nm.notify(notifIdFor(task.taskId), builder.build())
+    }
+
+    private fun cancelCompletionHold() {
+        holdingCompletion = false
+        mainHandler.removeCallbacks(completionHoldStop)
+    }
+
+    private fun showCompletedOnIsland(
+        taskId: String,
+        title: String,
+        message: String,
+        filePath: String?,
+        mediaKind: String?
+    ) {
+        mainHandler.removeCallbacks(deferredIdleStop)
+        mainHandler.removeCallbacks(completionHoldStop)
+        holdingCompletion = true
+        val completedNotif = SuperIslandHelper.buildLiveProgressNotification(
+            context = this,
+            channelId = CHANNEL_LIVE_PROGRESS,
+            title = title.ifBlank { "PrismX 下载完成" },
+            message = message.ifBlank { "已保存到相册" },
+            shortText = "完成",
+            progress = 100,
+            indeterminate = false,
+            contentIntent = viewContentPendingIntent(taskId, filePath, mediaKind),
+            actions = emptyList(),
+            smallIconRes = R.drawable.ic_island_done,
+            accentColor = SuperIslandHelper.COLOR_COMPLETED
+        )
+        if (inForeground) {
+            nm.notify(SUMMARY_ID, completedNotif)
+        } else {
+            startForegroundSafely(completedNotif)
+        }
+        lastSummarySignature = "completed|$taskId"
+        lastSummaryNotifyAtMs = System.currentTimeMillis()
+        mainHandler.postDelayed(completionHoldStop, COMPLETION_HOLD_MS)
+    }
+
+    private fun pausePendingIntent(taskId: String): PendingIntent {
+        val intent = Intent(this, DownloadForegroundService::class.java).apply {
+            action = ACTION_PAUSE
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getService(
+            this,
+            (taskId + "_pause").hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun resumePendingIntent(taskId: String): PendingIntent {
+        val intent = Intent(this, DownloadForegroundService::class.java).apply {
+            action = ACTION_RESUME
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getService(
+            this,
+            (taskId + "_resume").hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun cancelPendingIntent(taskId: String): PendingIntent {
+        val cancelIntent = Intent(this, DownloadForegroundService::class.java).apply {
+            action = ACTION_CANCEL
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getService(
+            this,
+            (taskId + "_cancel").hashCode(),
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun updateSummaryNotification(force: Boolean = false) {
+        val running = activeTasks.values.toList()
+        val paused = pausedTasks.values.toList()
+        val totalCount = running.size + paused.size
+        if (totalCount == 0) return
+
+        val now = System.currentTimeMillis()
+        val signature: String
+        val notification = if (totalCount == 1) {
+            val task = if (running.isNotEmpty()) running[0] else paused[0]
+            val isPaused = task.status == "paused"
+            nm.cancel(notifIdFor(task.taskId))
+            val pct = (task.progress * 100.0).toInt().coerceIn(0, 100)
+            val indeterminate = !isPaused && (task.status != "downloading" || task.bytesTotal <= 0L)
+            val shortText = when {
+                isPaused -> "已暂停"
+                task.status == "parsing" -> "解析中"
+                task.status == "queued" -> "准备中"
+                task.bytesTotal <= 0L -> "下载中"
+                else -> "$pct%"
+            }
+            signature = "1|${task.taskId}|${task.status}|$pct|$indeterminate|$shortText|${task.title}|${task.message}"
+            if (signature == lastSummarySignature) return
+            if (!force && !isPaused && task.status == "downloading" &&
+                (now - lastSummaryNotifyAtMs) < SUMMARY_PROGRESS_MIN_INTERVAL_MS
+            ) {
+                return
+            }
+            val actions = if (isPaused) {
+                listOf(
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_play,
+                        "继续",
+                        resumePendingIntent(task.taskId)
+                    ),
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_cancel,
+                        "取消",
+                        cancelPendingIntent(task.taskId)
+                    )
+                )
+            } else {
+                listOf(
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_pause,
+                        "暂停",
+                        pausePendingIntent(task.taskId)
+                    ),
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_cancel,
+                        "取消",
+                        cancelPendingIntent(task.taskId)
+                    )
+                )
+            }
+            buildSummaryNotification(
+                text = task.message,
+                shortText = shortText,
+                progress = pct,
+                indeterminate = indeterminate,
+                actions = actions,
+                title = task.title,
+                smallIconRes = if (isPaused) R.drawable.ic_island_pause else R.drawable.ic_island_download,
+                accentColor = if (isPaused) SuperIslandHelper.COLOR_PAUSED else SuperIslandHelper.COLOR_DOWNLOADING
+            )
+        } else {
+            val all = running + paused
+            val allPaused = running.isEmpty()
+            val knownTotal = all.filter { it.bytesTotal > 0L || it.progress > 0.0 }
+            val indeterminate = !allPaused && knownTotal.isEmpty()
+            val avgPct = if (indeterminate) {
+                0
+            } else {
+                (all.sumOf { it.progress.coerceIn(0.0, 1.0) } / all.size * 100.0)
+                    .toInt()
+                    .coerceIn(0, 100)
+            }
+            val shortText = when {
+                allPaused -> "已暂停"
+                indeterminate -> "${running.size}个任务"
+                else -> "$avgPct%"
+            }
+            signature = "N|${running.size}|${paused.size}|$avgPct|$indeterminate|$shortText"
+            if (signature == lastSummarySignature) return
+            if (!force && !allPaused &&
+                (now - lastSummaryNotifyAtMs) < SUMMARY_PROGRESS_MIN_INTERVAL_MS
+            ) {
+                return
+            }
+            val msg = when {
+                allPaused -> "已暂停 ${paused.size} 个任务 ($avgPct%)"
+                indeterminate -> "正在解析/下载 ${running.size} 个任务"
+                paused.isNotEmpty() -> "总进度 $avgPct% · ${running.size} 进行中 / ${paused.size} 已暂停"
+                else -> "总进度 $avgPct% · 共 ${running.size} 个任务"
+            }
+            val actions = if (allPaused) {
+                listOf(
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_play,
+                        "全部继续",
+                        resumePendingIntent("")
+                    ),
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_cancel,
+                        "全部取消",
+                        cancelPendingIntent("")
+                    )
+                )
+            } else {
+                listOf(
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_pause,
+                        "暂停",
+                        pausePendingIntent("")
+                    ),
+                    SuperIslandHelper.IslandAction(
+                        R.drawable.ic_island_cancel,
+                        "取消",
+                        cancelPendingIntent("")
+                    )
+                )
+            }
+            buildSummaryNotification(
+                text = msg,
+                shortText = shortText,
+                progress = avgPct,
+                indeterminate = indeterminate,
+                actions = actions,
+                title = if (allPaused) "PrismX 已暂停 ($totalCount)" else "PrismX 正在下载 ($totalCount)",
+                smallIconRes = if (allPaused) R.drawable.ic_island_pause else R.drawable.ic_island_download,
+                accentColor = if (allPaused) SuperIslandHelper.COLOR_PAUSED else SuperIslandHelper.COLOR_DOWNLOADING
+            )
+        }
+
+        lastSummarySignature = signature
+        lastSummaryNotifyAtMs = now
+        if (inForeground) {
+            nm.notify(SUMMARY_ID, notification)
+        } else {
+            startForegroundSafely(notification)
+        }
+    }
+
+    private fun buildSummaryNotification(
+        text: String,
+        shortText: String,
+        progress: Int,
+        indeterminate: Boolean,
+        actions: List<SuperIslandHelper.IslandAction>,
+        title: String = "PrismX",
+        smallIconRes: Int = R.drawable.ic_island_download,
+        accentColor: Int = SuperIslandHelper.COLOR_DOWNLOADING
+    ): Notification {
+        val shouldLog = !loggedLiveDiag
+        if (shouldLog) loggedLiveDiag = true
+        return SuperIslandHelper.buildLiveProgressNotification(
+            context = this,
+            channelId = CHANNEL_LIVE_PROGRESS,
+            title = title,
+            message = text,
+            shortText = shortText,
+            progress = progress,
+            indeterminate = indeterminate,
+            contentIntent = openAppPendingIntent(),
+            actions = actions,
+            smallIconRes = smallIconRes,
+            accentColor = accentColor,
+            logDiagnostics = shouldLog
+        )
     }
 
     private fun openAppPendingIntent(): PendingIntent {
@@ -280,11 +682,18 @@ class DownloadForegroundService : Service(), NativeEventCallback {
         } else {
             startForeground(SUMMARY_ID, notification)
         }
+        inForeground = true
     }
 
     private fun stopSelfIfIdle() {
-        if (activeTaskIds.isEmpty()) {
+        if (activeTasks.isEmpty() && pausedTasks.isEmpty()) {
+            if (holdingCompletion) return
             taskNotifIds.clear()
+            subTaskNotifyTimes.clear()
+            userPausedIds.clear()
+            lastSummarySignature = ""
+            lastSummaryNotifyAtMs = 0L
+            inForeground = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
@@ -293,18 +702,28 @@ class DownloadForegroundService : Service(), NativeEventCallback {
             }
             stopSelf()
         } else {
-            startForegroundSafely(buildSummaryNotification("PrismX 后台下载中 (${activeTaskIds.size})"))
+            updateSummaryNotification(force = true)
         }
     }
 
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val liveProgressChannel = NotificationChannel(
+                CHANNEL_LIVE_PROGRESS,
+                "实时下载进度（超级岛）",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "在状态栏胶囊或超级岛显示实时下载进度"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
             val progressChannel = NotificationChannel(
                 CHANNEL_PROGRESS,
-                "下载进度",
+                "多任务下载进度",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "显示后台下载实时进度"
+                description = "显示多任务后台下载明细进度"
             }
             val resultChannel = NotificationChannel(
                 CHANNEL_RESULT,
@@ -313,6 +732,7 @@ class DownloadForegroundService : Service(), NativeEventCallback {
             ).apply {
                 description = "下载完成、跳过或失败提示"
             }
+            nm.createNotificationChannel(liveProgressChannel)
             nm.createNotificationChannel(progressChannel)
             nm.createNotificationChannel(resultChannel)
         }

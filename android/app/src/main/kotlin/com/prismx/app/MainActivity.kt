@@ -125,6 +125,58 @@ class MainActivity : FlutterActivity() {
                             result.error("NOT_FOUND", "File not found", null)
                         }
                     }
+                    "ensureDownloadService" -> {
+                        try {
+                            val svcIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                                action = DownloadForegroundService.ACTION_ATTACH
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(svcIntent)
+                            } else {
+                                startService(svcIntent)
+                            }
+                            result.success(true)
+                        } catch (t: Throwable) {
+                            result.success(false)
+                        }
+                    }
+                    "pauseTask" -> {
+                        val taskId = call.argument<String>("taskId") ?: ""
+                        if (taskId.isNotBlank()) {
+                            NativeBridge.pauseTask(taskId)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                    "resumeTask" -> {
+                        val taskId = call.argument<String>("taskId") ?: ""
+                        if (taskId.isNotBlank()) {
+                            try {
+                                val svcIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                                    action = DownloadForegroundService.ACTION_RESUME
+                                    putExtra(DownloadForegroundService.EXTRA_TASK_ID, taskId)
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    startForegroundService(svcIntent)
+                                } else {
+                                    startService(svcIntent)
+                                }
+                                result.success(true)
+                            } catch (_: Throwable) {
+                                NativeBridge.resumeTask(taskId)
+                                result.success(true)
+                            }
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                    "getLiveUpdateStatus" -> {
+                        result.success(SuperIslandHelper.getStatusMap(this))
+                    }
+                    "openLiveUpdateSettings" -> {
+                        result.success(SuperIslandHelper.openLiveUpdateSettings(this))
+                    }
                     else -> result.notImplemented()
                 }
             }
