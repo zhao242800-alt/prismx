@@ -52,3 +52,28 @@ String mediaKindLabel(String kind) => switch (kind) {
   'image' => '图片',
   _ => '视频',
 };
+
+String platformLabelFromUrl(String url, [String tweetId = '']) {
+  if (tweetId.startsWith('dy:')) return '抖音';
+  if (tweetId.startsWith('ig:')) return 'Instagram';
+  final lower = url.toLowerCase();
+  if (lower.contains('douyin.com') || lower.contains('iesdouyin.com')) {
+    return '抖音';
+  }
+  if (lower.contains('instagram.com') ||
+      lower.contains('instagr.am') ||
+      lower.contains('uuinstagram.com') ||
+      lower.contains('kkinstagram.com') ||
+      lower.contains('ddinstagram.com') ||
+      lower.contains('eeinstagram.com')) {
+    return 'Instagram';
+  }
+  return 'X';
+}
+
+String platformShortTag(String url, [String tweetId = '']) =>
+    switch (platformLabelFromUrl(url, tweetId)) {
+      '抖音' => '抖音',
+      'Instagram' => 'IG',
+      _ => 'X',
+    };

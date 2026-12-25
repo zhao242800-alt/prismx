@@ -148,7 +148,7 @@ class SettingsPage extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListRow(
-                  title: const Text('下载推文图片'),
+                  title: const Text('下载图片'),
                   trailing: Switch(
                     value: s.downloadImages,
                     onChanged: (v) =>
@@ -316,7 +316,7 @@ class SettingsPage extends StatelessWidget {
           ),
 
           const SizedBox(height: 18),
-          _SectionLabel('解析源'),
+          _SectionLabel('X 解析源'),
           Card(
             radius: 18,
             padding: EdgeInsets.zero,

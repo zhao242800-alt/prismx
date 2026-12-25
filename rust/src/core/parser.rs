@@ -1,9 +1,109 @@
+use crate::core::douyin;
+use crate::core::instagram;
 use crate::core::models::{AppSettings, MediaKind, ParsedMedia, ParsedTweet};
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::LazyLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    X,
+    Instagram,
+    Douyin,
+}
+
+impl Platform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::X => "X",
+            Platform::Instagram => "Instagram",
+            Platform::Douyin => "抖音",
+        }
+    }
+
+    pub fn detect_from_url(url: &str) -> Self {
+        let lower = url.to_ascii_lowercase();
+        if lower.contains("douyin.com")
+            || lower.contains("iesdouyin.com")
+            || lower.contains("douyinvod.com")
+            || lower.contains("douyinpic.com")
+            || lower.contains("snssdk.com")
+            || lower.contains("byteimg.com")
+        {
+            Platform::Douyin
+        } else if lower.contains("instagram.com")
+            || lower.contains("instagr.am")
+            || lower.contains("uuinstagram.com")
+            || lower.contains("kkinstagram.com")
+            || lower.contains("ddinstagram.com")
+            || lower.contains("eeinstagram.com")
+            || lower.contains("cdninstagram.com")
+            || lower.contains("fbcdn.net")
+        {
+            Platform::Instagram
+        } else {
+            Platform::X
+        }
+    }
+}
+
+pub(crate) struct MetaMap {
+    entries: HashMap<String, Vec<String>>,
+}
+
+impl MetaMap {
+    pub(crate) fn first(&self, keys: &[&str]) -> Option<&str> {
+        for key in keys {
+            if let Some(v) = self.entries.get(*key).and_then(|list| list.first()) {
+                return Some(v.as_str());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn all(&self, keys: &[&str]) -> Vec<&str> {
+        let mut out = Vec::new();
+        for key in keys {
+            if let Some(list) = self.entries.get(*key) {
+                for v in list {
+                    if !out.contains(&v.as_str()) {
+                        out.push(v.as_str());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(crate) fn extract_meta_tags(html: &str) -> MetaMap {
+    let mut entries: HashMap<String, Vec<String>> = HashMap::new();
+    let mut push = |raw_key: &str, raw_val: &str| {
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = html_unescape(raw_val.trim());
+        if key.is_empty() || val.is_empty() {
+            return;
+        }
+        let list = entries.entry(key).or_default();
+        if !list.contains(&val) {
+            list.push(val);
+        }
+    };
+    for cap in META_PROP_CONTENT_RE.captures_iter(html) {
+        if let (Some(k), Some(v)) = (cap.get(1), cap.get(2)) {
+            push(k.as_str(), v.as_str());
+        }
+    }
+    for cap in META_CONTENT_PROP_RE.captures_iter(html) {
+        if let (Some(v), Some(k)) = (cap.get(1), cap.get(2)) {
+            push(k.as_str(), v.as_str());
+        }
+    }
+    MetaMap { entries }
+}
 
 const DEFAULT_FX_API: &str = "https://api.fxtwitter.com";
 const DEFAULT_VX_API: &str = "https://api.vxtwitter.com";
@@ -41,7 +141,24 @@ static META_CONTENT_PROP_RE: LazyLock<Regex> = LazyLock::new(|| {
 static RES_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/(\d{2,4})x(\d{2,4})/").unwrap());
 
+pub fn extract_supported_url(text: &str) -> Option<(Platform, String)> {
+    if let Some(u) = extract_x_only_url(text) {
+        return Some((Platform::X, u));
+    }
+    if let Some(u) = instagram::extract_instagram_url(text) {
+        return Some((Platform::Instagram, u));
+    }
+    if let Some(u) = douyin::extract_douyin_url(text) {
+        return Some((Platform::Douyin, u));
+    }
+    None
+}
+
 pub fn extract_x_url(text: &str) -> Option<String> {
+    extract_supported_url(text).map(|(_, u)| u)
+}
+
+fn extract_x_only_url(text: &str) -> Option<String> {
     if let Some(m) = STATUS_URL_RE.find(text) {
         return Some(m.as_str().to_string());
     }
@@ -49,6 +166,14 @@ pub fn extract_x_url(text: &str) -> Option<String> {
         return Some(m.as_str().to_string());
     }
     None
+}
+
+pub fn extract_content_id(platform: Platform, url: &str) -> Option<String> {
+    match platform {
+        Platform::X => extract_tweet_id(url),
+        Platform::Instagram => instagram::extract_content_id(url),
+        Platform::Douyin => douyin::extract_content_id(url),
+    }
 }
 
 pub fn extract_tweet_id(url: &str) -> Option<String> {
@@ -63,16 +188,50 @@ pub fn extract_tweet_id(url: &str) -> Option<String> {
 
 pub async fn resolve_and_parse(
     client: &Client,
+    direct_client: &Client,
+    no_redirect_client: &Client,
     raw_text: &str,
     settings: &AppSettings,
-) -> Result<(String, ParsedTweet)> {
-    let extracted = extract_x_url(raw_text)
-        .ok_or_else(|| anyhow!("未识别到有效的 X / Twitter 链接"))?;
+) -> Result<(Platform, String, ParsedTweet)> {
+    let (platform, extracted) = extract_supported_url(raw_text)
+        .ok_or_else(|| anyhow!("未识别到有效的 X / Instagram / 抖音链接"))?;
 
+    match platform {
+        Platform::X => {
+            let (canonical, parsed) = parse_x_url(client, &extracted, settings).await?;
+            Ok((Platform::X, canonical, parsed))
+        }
+        Platform::Instagram => {
+            let (canonical, parsed) =
+                instagram::resolve_and_parse(client, no_redirect_client, &extracted, settings)
+                    .await?;
+            Ok((Platform::Instagram, canonical, parsed))
+        }
+        Platform::Douyin => {
+            let proxy_fallback = if settings.proxy_url.trim().is_empty() {
+                None
+            } else {
+                Some(client)
+            };
+            let (canonical, parsed) =
+                douyin::resolve_and_parse(direct_client, proxy_fallback, &extracted, settings)
+                    .await?;
+            Ok((Platform::Douyin, canonical, parsed))
+        }
+    }
+}
+
+async fn parse_x_url(
+    client: &Client,
+    extracted: &str,
+    settings: &AppSettings,
+) -> Result<(String, ParsedTweet)> {
     let canonical_url = if extracted.contains("t.co/") {
-        resolve_redirect(client, &extracted).await.unwrap_or(extracted)
+        resolve_redirect(client, extracted, "Mozilla/5.0 (Linux; Android 14) PrismX/1.0")
+            .await
+            .unwrap_or_else(|_| extracted.to_string())
     } else {
-        extracted
+        extracted.to_string()
     };
 
     let tweet_id = extract_tweet_id(&canonical_url)
@@ -117,14 +276,18 @@ pub async fn resolve_and_parse(
     Err(anyhow!("解析失败 ({})", errors.join(" | ")))
 }
 
-async fn resolve_redirect(client: &Client, url: &str) -> Result<String> {
-    if let Ok(resp) = client.head(url).send().await {
+pub(crate) async fn resolve_redirect(
+    client: &Client,
+    url: &str,
+    user_agent: &str,
+) -> Result<String> {
+    if let Ok(resp) = client.head(url).header("User-Agent", user_agent).send().await {
         let final_url = resp.url().to_string();
-        if final_url != url || resp.status().is_success() {
+        if final_url != url {
             return Ok(final_url);
         }
     }
-    let resp = client.get(url).send().await?;
+    let resp = client.get(url).header("User-Agent", user_agent).send().await?;
     Ok(resp.url().to_string())
 }
 
@@ -453,7 +616,7 @@ fn parse_resolution_from_url(url: &str) -> (u32, u32) {
     (0, 0)
 }
 
-fn truncate_preview(text: Option<&str>) -> String {
+pub(crate) fn truncate_preview(text: Option<&str>) -> String {
     text.unwrap_or("").chars().take(120).collect()
 }
 
@@ -483,7 +646,7 @@ fn prefer_orig_image(raw: &str) -> String {
     }
 }
 
-fn guess_image_ext(url: &str) -> String {
+pub(crate) fn guess_image_ext(url: &str) -> String {
     let lower = url.to_lowercase();
     if lower.contains("format=png") || lower.ends_with(".png") {
         "png".to_string()
@@ -841,7 +1004,7 @@ fn parse_meta_tags(html: &str, tweet_id: &str, settings: &AppSettings) -> Option
     })
 }
 
-fn html_unescape(s: &str) -> String {
+pub(crate) fn html_unescape(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")

@@ -162,6 +162,7 @@ class _HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<_HomeShell> {
   int _tabIndex = 0;
+  final _activeTab = ValueNotifier<int>(0);
   final _pageController = PageController();
   late final List<Widget> _pages;
   double? _dockDownX;
@@ -184,7 +185,10 @@ class _HomeShellState extends State<_HomeShell> {
         child: RepaintBoundary(
           child: ListenableBuilder(
             listenable: ctrl.historyListenable,
-            builder: (_, _) => HistoryPage(controller: ctrl),
+            builder: (_, _) => HistoryPage(
+              controller: ctrl,
+              activeTab: _activeTab,
+            ),
           ),
         ),
       ),
@@ -201,6 +205,7 @@ class _HomeShellState extends State<_HomeShell> {
 
   @override
   void dispose() {
+    _activeTab.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -210,6 +215,7 @@ class _HomeShellState extends State<_HomeShell> {
     if (!_dockDragged) {
       HapticFeedback.selectionClick();
     }
+    _activeTab.value = i;
     setState(() => _tabIndex = i);
     final duration = widget.controller.pageTransitionDuration;
     if (duration == Duration.zero) {

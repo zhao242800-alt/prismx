@@ -38,16 +38,12 @@ class VideoPlayerPage extends StatefulWidget {
     required this.title,
     this.subtitle = '',
     this.thumbPath = '',
-    required this.onOpenExternal,
-    required this.onShare,
   });
 
   final String filePath;
   final String title;
   final String subtitle;
   final String thumbPath;
-  final VoidCallback onOpenExternal;
-  final VoidCallback onShare;
 
   @override
   State<VideoPlayerPage> createState() => _VideoPlayerPageState();
@@ -547,40 +543,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                             ),
                           ),
                           const SizedBox(width: 12),
-                          _LiveGlassActionGroup(
+                          _LiveGlassCircleButton(
                             program: _glassProgram,
                             glassOn: glassOn,
                             ultra: ultra,
-                            height: 44,
+                            size: 44,
                             controlsOpacity: _controlsOpacity,
-                            actions: [
-                              (
-                                onPressed: _toggleOrientation,
-                                icon: GlyphIcon(
-                                  isLandscape
-                                      ? AppGlyphs.toPortrait
-                                      : AppGlyphs.toLandscape,
-                                  size: 19,
-                                  color: const Color(0xFFFFFFFF),
-                                ),
-                              ),
-                              (
-                                onPressed: widget.onShare,
-                                icon: const GlyphIcon(
-                                  AppGlyphs.share,
-                                  size: 19,
-                                  color: Color(0xFFFFFFFF),
-                                ),
-                              ),
-                              (
-                                onPressed: widget.onOpenExternal,
-                                icon: const GlyphIcon(
-                                  AppGlyphs.folder,
-                                  size: 19,
-                                  color: Color(0xFFFFFFFF),
-                                ),
-                              ),
-                            ],
+                            onPressed: _toggleOrientation,
+                            child: GlyphIcon(
+                              isLandscape
+                                  ? AppGlyphs.toPortrait
+                                  : AppGlyphs.toLandscape,
+                              size: 19,
+                              color: const Color(0xFFFFFFFF),
+                            ),
                           ),
                         ],
                       ),
@@ -1211,68 +1187,6 @@ class _LiveGlassCircleButton extends StatelessWidget {
           pressed: pressed,
           glowCenter: glowCenter,
           child: child,
-        ),
-      ),
-    );
-  }
-}
-
-typedef _CapsuleAction = ({VoidCallback onPressed, Widget icon});
-
-class _LiveGlassActionGroup extends StatelessWidget {
-  const _LiveGlassActionGroup({
-    required this.program,
-    required this.glassOn,
-    required this.ultra,
-    required this.height,
-    required this.controlsOpacity,
-    required this.actions,
-  });
-
-  final ui.FragmentProgram? program;
-  final bool glassOn;
-  final bool ultra;
-  final double height;
-  final Animation<double> controlsOpacity;
-  final List<_CapsuleAction> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    return _LiveGlassInteractive(
-      glassOn: glassOn,
-      builder: (pressed, glowCenter) => _LiveGlassPane(
-        program: program,
-        glassOn: glassOn,
-        ultra: ultra,
-        height: height,
-        controlsOpacity: controlsOpacity,
-        pressed: pressed,
-        glowCenter: glowCenter,
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < actions.length; i++) ...[
-              if (i > 0)
-                Container(
-                  width: 0.6,
-                  height: 18,
-                  color: const Color(0x38FFFFFF),
-                ),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  actions[i].onPressed();
-                },
-                child: SizedBox(
-                  width: 41,
-                  height: height,
-                  child: Center(child: actions[i].icon),
-                ),
-              ),
-            ],
-          ],
         ),
       ),
     );

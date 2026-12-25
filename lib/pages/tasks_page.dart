@@ -7,6 +7,7 @@ import '../icons.dart';
 import '../src/rust/core/models.dart';
 import '../state/app_controller.dart';
 import '../utils/formatters.dart';
+import '../widgets/prism_glass_button.dart';
 import '../widgets/prism_page_bar.dart';
 
 class TasksPage extends StatefulWidget {
@@ -44,8 +45,15 @@ class _TasksPageState extends State<TasksPage> {
     final text = data?.text?.trim() ?? '';
     if (text.isNotEmpty) {
       _urlController.text = text;
-      setState(() {});
+      _urlController.selection = TextSelection.collapsed(offset: text.length);
+      HapticFeedback.selectionClick();
     }
+  }
+
+  void _clearInput() {
+    if (_urlController.text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    _urlController.clear();
   }
 
   @override
@@ -67,61 +75,105 @@ class _TasksPageState extends State<TasksPage> {
         title: const Text('PrismX'),
         actions: [
           if (hasClearable)
-            TextButton(
+            PrismGlassButton(
+              label: '清理',
+              tone: PrismGlassTone.regular,
+              compact: true,
               onPressed: ctrl.clearFinishedQueue,
-              child: const Text('清理'),
             ),
         ],
       ),
       body: ListView(
         padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
         children: [
-          // Liquid-glass styled paste card
+          // Large paste box with embedded fused Clear + Download glass buttons
           Card(
-            radius: 20,
-            padding: const EdgeInsets.all(14),
+            radius: 22,
+            padding: const EdgeInsets.all(12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextField(
-                  controller: _urlController,
-                  decoration: InputDecoration(
-                    hintText: '粘贴 X / Twitter 链接…',
-                    filled: true,
-                    fillColor: cs.surfaceContainerLow,
-                    prefixIcon: GlyphIcon(
-                      AppGlyphs.link,
-                      size: 18,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    suffixIcon: IconButton(
-                      onPressed: _pasteFromClipboard,
-                      icon: GlyphIcon(
-                        Glyphs.paste,
-                        size: 18,
-                        color: cs.primary,
-                      ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: cs.outlineVariant.withValues(alpha: 0.45),
+                      width: 1,
                     ),
                   ),
-                  onSubmitted: (_) => _submit(),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 14, 10, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _urlController,
+                          minLines: 4,
+                          maxLines: 6,
+                          textInputAction: TextInputAction.done,
+                          style: AppTextStyle.body
+                              .of(context)
+                              .copyWith(color: cs.onSurface),
+                          decoration: const InputDecoration.collapsed(
+                            hintText: '粘贴 X / Instagram / 抖音链接，或完整分享口令…',
+                            hintMaxLines: 2,
+                          ),
+                          onSubmitted: (_) => _submit(),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            PrismGlassIconButton(
+                              glyph: Glyphs.paste,
+                              size: TonalButtonSize.section,
+                              iconSize: 17,
+                              color: cs.primary,
+                              absorbDrag: true,
+                              onPressed: _pasteFromClipboard,
+                            ),
+                            const Spacer(),
+                            ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _urlController,
+                              builder: (_, value, _) {
+                                final hasText = value.text.trim().isNotEmpty;
+                                return PrismGlassGooGroup(
+                                  spacing: 7,
+                                  children: [
+                                    PrismGlassButton(
+                                      label: '清除',
+                                      tone: PrismGlassTone.regular,
+                                      compact: true,
+                                      onPressed: hasText && !_submitting
+                                          ? _clearInput
+                                          : null,
+                                    ),
+                                    PrismGlassButton(
+                                      label: _submitting ? '解析中…' : '下载',
+                                      tone: PrismGlassTone.primary,
+                                      compact: true,
+                                      onPressed:
+                                          _submitting ? null : () => _submit(),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '支持从 X「分享 → 更多分享」后台下载',
-                        style: AppTextStyle.caption1
-                            .of(context)
-                            .copyWith(color: cs.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: _submitting ? null : () => _submit(),
-                      child: Text(_submitting ? '解析中…' : '下载'),
-                    ),
-                  ],
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '支持 X / Instagram / 抖音视频与图片，也可通过系统分享直达',
+                    style: AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: cs.onSurfaceVariant),
+                  ),
                 ),
               ],
             ),
@@ -147,7 +199,7 @@ class _TasksPageState extends State<TasksPage> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '检测到剪贴板中的 X 链接',
+                          '检测到剪贴板中的 ${platformLabelFromUrl(ctrl.detectedClipboardUrl!)} 链接',
                           style: AppTextStyle.headline
                               .of(context)
                               .copyWith(color: cs.onPrimaryContainer),
@@ -175,9 +227,11 @@ class _TasksPageState extends State<TasksPage> {
                   const SizedBox(height: 10),
                   Align(
                     alignment: Alignment.centerRight,
-                    child: FilledButton(
+                    child: PrismGlassButton(
+                      label: '一键下载',
+                      tone: PrismGlassTone.primary,
+                      compact: true,
                       onPressed: () => _submit(ctrl.detectedClipboardUrl),
-                      child: const Text('一键下载'),
                     ),
                   ),
                 ],
@@ -217,7 +271,7 @@ class _TasksPageState extends State<TasksPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '从 X 分享链接到 PrismX，或直接粘贴在上方即可开始',
+                    '从 X、Instagram 或抖音分享链接到 PrismX，或直接粘贴在上方即可开始',
                     textAlign: TextAlign.center,
                     style: AppTextStyle.subheadline
                         .of(context)
@@ -253,7 +307,7 @@ class _ActiveTaskCard extends StatelessWidget {
     final isPaused = task.status == 'paused';
     final isFailed = task.status == 'failed';
     final isCancelled = task.status == 'cancelled';
-    final title = task.author.isNotEmpty ? '@${task.author}' : '正在识别推文…';
+    final title = task.author.isNotEmpty ? '@${task.author}' : '正在识别链接…';
     final downloaded = task.bytesDownloaded.toInt();
     final total = task.bytesTotal.toInt();
     final speed = task.speedBps.toInt();
@@ -360,40 +414,61 @@ class _ActiveTaskCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (isRunning) ...[
-                TextButton(
-                  onPressed: () => controller.cancel(task.id),
-                  child: const Text('取消'),
+              if (isRunning)
+                PrismGlassGooGroup(
+                  spacing: 7,
+                  children: [
+                    PrismGlassButton(
+                      label: '取消',
+                      tone: PrismGlassTone.regular,
+                      compact: true,
+                      onPressed: () => controller.cancel(task.id),
+                    ),
+                    PrismGlassButton(
+                      label: '暂停',
+                      tone: PrismGlassTone.primary,
+                      compact: true,
+                      onPressed: () => controller.pause(task.id),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                TextButton(
-                  onPressed: () => controller.pause(task.id),
-                  child: const Text('暂停'),
+              if (isPaused)
+                PrismGlassGooGroup(
+                  spacing: 7,
+                  children: [
+                    PrismGlassButton(
+                      label: '取消',
+                      tone: PrismGlassTone.regular,
+                      compact: true,
+                      onPressed: () => controller.cancel(task.id),
+                    ),
+                    PrismGlassButton(
+                      label: '继续',
+                      tone: PrismGlassTone.primary,
+                      compact: true,
+                      onPressed: () => controller.resume(task.id),
+                    ),
+                  ],
                 ),
-              ],
-              if (isPaused) ...[
-                TextButton(
-                  onPressed: () => controller.cancel(task.id),
-                  child: const Text('取消'),
+              if (isFailed || isCancelled)
+                PrismGlassGooGroup(
+                  spacing: 7,
+                  children: [
+                    PrismGlassButton(
+                      label: '移除',
+                      tone: PrismGlassTone.regular,
+                      compact: true,
+                      onPressed: () =>
+                          controller.deleteTaskRecord(task.id, deleteFile: false),
+                    ),
+                    PrismGlassButton(
+                      label: '重试',
+                      tone: PrismGlassTone.primary,
+                      compact: true,
+                      onPressed: () => controller.retry(task.id),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: () => controller.resume(task.id),
-                  child: const Text('继续'),
-                ),
-              ],
-              if (isFailed || isCancelled) ...[
-                TextButton(
-                  onPressed: () =>
-                      controller.deleteTaskRecord(task.id, deleteFile: false),
-                  child: const Text('移除'),
-                ),
-                const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: () => controller.retry(task.id),
-                  child: const Text('重试'),
-                ),
-              ],
             ],
           ),
         ],

@@ -212,4 +212,12 @@ abstract final class AppGlyphs {
     GlyphCircle(14.5, 9.5, 1.2, role: GlyphRole.line, solid: true),
     GlyphCircle(15.5, 14, 1.2, role: GlyphRole.line, solid: true),
   ]);
+
+  static const check = Glyph([
+    GlyphPolyline([
+      GlyphVertex(5.5, 12.5),
+      GlyphVertex(10, 17, 0.4),
+      GlyphVertex(18.5, 7.5),
+    ], role: GlyphRole.line),
+  ]);
 }

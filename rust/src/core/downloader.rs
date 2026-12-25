@@ -1,6 +1,9 @@
 use crate::core::db::Database;
+use crate::core::douyin;
 use crate::core::models::{now_millis, AppSettings, DownloadTask, MediaKind, TaskEvent, TaskStatus};
-use crate::core::parser::{extract_tweet_id, extract_x_url, resolve_and_parse};
+use crate::core::parser::{
+    extract_content_id, extract_supported_url, resolve_and_parse, Platform,
+};
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use reqwest::{Client, Proxy};
@@ -41,6 +44,8 @@ pub struct AppCore {
     native_listener: RwLock<Option<NativeEventListener>>,
     cancel_tokens: Mutex<HashMap<String, watch::Sender<StopSignal>>>,
     client_cache: Mutex<Option<(String, Client)>>,
+    direct_client_cache: Mutex<Option<Client>>,
+    no_redirect_client_cache: Mutex<Option<(String, Client)>>,
     running_count: Mutex<usize>,
     slot_notify: Notify,
 }
@@ -89,6 +94,8 @@ impl AppCore {
             native_listener: RwLock::new(None),
             cancel_tokens: Mutex::new(HashMap::new()),
             client_cache: Mutex::new(None),
+            direct_client_cache: Mutex::new(None),
+            no_redirect_client_cache: Mutex::new(None),
             running_count: Mutex::new(0),
             slot_notify: Notify::new(),
         });
@@ -118,12 +125,7 @@ impl AppCore {
     }
 
     fn get_client(&self, settings: &AppSettings) -> Result<Client> {
-        let raw_proxy = settings.proxy_url.trim();
-        let proxy_key = if raw_proxy.is_empty() || raw_proxy.contains("://") {
-            raw_proxy.to_string()
-        } else {
-            format!("http://{raw_proxy}")
-        };
+        let proxy_key = Self::normalize_proxy_key(&settings.proxy_url);
         if let Some((cached_key, client)) = self.client_cache.lock().unwrap().as_ref() {
             if cached_key == &proxy_key {
                 return Ok(client.clone());
@@ -144,6 +146,50 @@ impl AppCore {
         Ok(client)
     }
 
+    fn get_direct_client(&self) -> Result<Client> {
+        if let Some(client) = self.direct_client_cache.lock().unwrap().as_ref() {
+            return Ok(client.clone());
+        }
+        let client = Client::builder()
+            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(20))
+            .user_agent(douyin::MOBILE_SAFARI_UA)
+            .build()?;
+        *self.direct_client_cache.lock().unwrap() = Some(client.clone());
+        Ok(client)
+    }
+
+    fn get_no_redirect_client(&self, settings: &AppSettings) -> Result<Client> {
+        let proxy_key = Self::normalize_proxy_key(&settings.proxy_url);
+        if let Some((cached_key, client)) = self.no_redirect_client_cache.lock().unwrap().as_ref() {
+            if cached_key == &proxy_key {
+                return Ok(client.clone());
+            }
+        }
+        let mut builder = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 (Linux; Android 14) PrismX/1.0");
+        if !proxy_key.is_empty() {
+            let proxy = Proxy::all(&proxy_key)
+                .map_err(|e| anyhow!("代理地址格式无效 ({proxy_key}): {e}"))?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder.build()?;
+        *self.no_redirect_client_cache.lock().unwrap() = Some((proxy_key, client.clone()));
+        Ok(client)
+    }
+
+    fn normalize_proxy_key(raw: &str) -> String {
+        let raw_proxy = raw.trim();
+        if raw_proxy.is_empty() || raw_proxy.contains("://") {
+            raw_proxy.to_string()
+        } else {
+            format!("http://{raw_proxy}")
+        }
+    }
+
     fn completed_file_exists(file_path: &str) -> bool {
         if file_path.is_empty() {
             return false;
@@ -157,13 +203,13 @@ impl AppCore {
 
     pub fn enqueue_text(self: &Arc<Self>, raw_text: String) -> Result<String> {
         let trimmed = raw_text.trim().to_string();
-        let extracted = extract_x_url(&trimmed)
-            .ok_or_else(|| anyhow!("未识别到有效的 X / Twitter 链接"))?;
-        let known_tweet_id = extract_tweet_id(&extracted).unwrap_or_default();
+        let (platform, extracted) = extract_supported_url(&trimmed)
+            .ok_or_else(|| anyhow!("未识别到有效的 X / Instagram / 抖音链接"))?;
+        let known_content_id = extract_content_id(platform, &extracted).unwrap_or_default();
 
-        // Early deduplication if tweet_id is already completed and file still exists
-        if !known_tweet_id.is_empty() {
-            if let Ok(Some(done)) = self.db.has_completed_tweet(&known_tweet_id) {
+        // Early deduplication if content_id is already completed and file still exists
+        if !known_content_id.is_empty() {
+            if let Ok(Some(done)) = self.db.has_completed_tweet(&known_content_id) {
                 let exists = Self::completed_file_exists(&done.file_path);
                 if exists {
                     let event = TaskEvent {
@@ -174,7 +220,7 @@ impl AppCore {
                         bytes_total: done.bytes_total,
                         speed_bps: 0,
                         title: format!("@{} 已下载", done.author),
-                        message: "该推文已在历史记录中，已跳过重复下载".to_string(),
+                        message: "该内容已在历史记录中，已跳过重复下载".to_string(),
                         file_path: done.file_path.clone(),
                         media_kind: done.media_kind.clone(),
                         should_scan_media: false,
@@ -189,7 +235,7 @@ impl AppCore {
         let task_id = Uuid::new_v4().to_string();
         let task = DownloadTask {
             id: task_id.clone(),
-            tweet_id: known_tweet_id,
+            tweet_id: known_content_id,
             source_url: extracted.clone(),
             author: String::new(),
             text_preview: String::new(),
@@ -478,6 +524,7 @@ impl AppCore {
             .unwrap()
             .insert(task_id.clone(), cancel_tx);
 
+        let detected_platform = Platform::detect_from_url(&task.source_url);
         task.status = TaskStatus::Parsing.as_str().to_string();
         task.updated_at = now_millis();
         self.db.upsert_task(&task).ok();
@@ -488,7 +535,7 @@ impl AppCore {
             bytes_downloaded: 0,
             bytes_total: 0,
             speed_bps: 0,
-            title: "正在解析 X 链接".to_string(),
+            title: format!("正在解析 {} 链接", detected_platform.label()),
             message: task.source_url.clone(),
             file_path: String::new(),
             media_kind: task.media_kind.clone(),
@@ -503,16 +550,38 @@ impl AppCore {
                 return;
             }
         };
+        let direct_client = match self.get_direct_client() {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_failed(&mut task, e.to_string());
+                self.cancel_tokens.lock().unwrap().remove(&task_id);
+                return;
+            }
+        };
+        let no_redirect_client = match self.get_no_redirect_client(&settings) {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_failed(&mut task, e.to_string());
+                self.cancel_tokens.lock().unwrap().remove(&task_id);
+                return;
+            }
+        };
 
         let parse_res = tokio::select! {
-            res = resolve_and_parse(&client, &task.source_url, &settings) => res,
+            res = resolve_and_parse(
+                &client,
+                &direct_client,
+                &no_redirect_client,
+                &task.source_url,
+                &settings,
+            ) => res,
             _ = cancel_rx.changed() => {
                 self.cancel_tokens.lock().unwrap().remove(&task_id);
                 return;
             }
         };
 
-        let (canonical_url, parsed) = match parse_res {
+        let (platform, canonical_url, parsed) = match parse_res {
             Ok(res) => res,
             Err(e) => {
                 if *cancel_rx.borrow() != StopSignal::None {
@@ -530,7 +599,7 @@ impl AppCore {
             return;
         }
 
-        // Post-resolve deduplication (covers t.co short URLs)
+        // Post-resolve deduplication (covers t.co / v.douyin.com / instagram.com/share short URLs)
         if !force_redownload {
             if let Ok(Some(done)) = self.db.has_completed_tweet(&parsed.tweet_id) {
                 if Self::completed_file_exists(&done.file_path) {
@@ -544,7 +613,7 @@ impl AppCore {
                         bytes_total: done.bytes_total,
                         speed_bps: 0,
                         title: format!("@{} 已下载", parsed.author),
-                        message: "该推文已存在，已跳过重复下载".to_string(),
+                        message: "该内容已存在，已跳过重复下载".to_string(),
                         file_path: done.file_path,
                         media_kind: done.media_kind,
                         should_scan_media: false,
@@ -563,7 +632,13 @@ impl AppCore {
 
         for (idx, media) in parsed.media.into_iter().enumerate() {
             let item_index = (idx + 1) as i32;
-            let file_name = format!("@{safe_author}_{}_{item_index}.{}", parsed.tweet_id, media.ext);
+            let file_name = build_media_filename(
+                platform,
+                &safe_author,
+                &parsed.tweet_id,
+                item_index,
+                &media.ext,
+            );
             let target_dir = match media.kind {
                 MediaKind::Image => &self.pictures_dir,
                 MediaKind::Video | MediaKind::Gif => &self.movies_dir,
@@ -719,7 +794,18 @@ impl AppCore {
             return Ok(());
         }
 
-        let client = self.get_client(settings)?;
+        let platform = detect_task_platform(&task);
+        let primary_client = if platform == Platform::Douyin {
+            self.get_direct_client()?
+        } else {
+            self.get_client(settings)?
+        };
+        let fallback_proxy_client =
+            if platform == Platform::Douyin && !settings.proxy_url.trim().is_empty() {
+                self.get_client(settings).ok()
+            } else {
+                None
+            };
         let max_attempts = (settings.max_retries.max(0) + 1) as usize;
 
         for attempt in 1..=max_attempts {
@@ -727,18 +813,27 @@ impl AppCore {
                 return Ok(());
             }
 
+            let active_client = if attempt > 1 {
+                fallback_proxy_client.as_ref().unwrap_or(&primary_client)
+            } else {
+                &primary_client
+            };
+
             task.status = TaskStatus::Downloading.as_str().to_string();
             task.retries = (attempt - 1) as i32;
             task.error_message.clear();
             task.updated_at = now_millis();
             self.db.upsert_task(&task).ok();
 
-            match self.stream_to_file(&client, &mut task, cancel_rx).await {
+            match self
+                .stream_to_file(active_client, platform, &mut task, cancel_rx)
+                .await
+            {
                 Ok(StreamOutcome::Completed) => {
                     // Best-effort local thumbnail download
                     if !task.thumb_url.is_empty() && task.local_thumb_path.is_empty() {
                         if let Ok(tp) = self
-                            .download_thumbnail(&client, &task.id, &task.thumb_url)
+                            .download_thumbnail(active_client, platform, &task.id, &task.thumb_url)
                             .await
                         {
                             task.local_thumb_path = tp;
@@ -813,6 +908,7 @@ impl AppCore {
     async fn stream_to_file(
         &self,
         client: &Client,
+        platform: Platform,
         task: &mut DownloadTask,
         cancel_rx: &mut watch::Receiver<StopSignal>,
     ) -> Result<StreamOutcome> {
@@ -839,7 +935,14 @@ impl AppCore {
             existing_len
         );
 
-        let mut req = client.get(&task.media_url).header("Referer", "https://x.com/");
+        let (ua_opt, referer_opt) = media_request_headers(platform);
+        let mut req = client.get(&task.media_url);
+        if let Some(referer) = referer_opt {
+            req = req.header("Referer", referer);
+        }
+        if let Some(ua) = ua_opt {
+            req = req.header("User-Agent", ua);
+        }
         if existing_len > 0 {
             req = req.header("Range", format!("bytes={existing_len}-"));
         }
@@ -1050,9 +1153,23 @@ impl AppCore {
         Ok(StreamOutcome::Completed)
     }
 
-    async fn download_thumbnail(&self, client: &Client, task_id: &str, url: &str) -> Result<String> {
+    async fn download_thumbnail(
+        &self,
+        client: &Client,
+        platform: Platform,
+        task_id: &str,
+        url: &str,
+    ) -> Result<String> {
         let thumb_path = self.data_dir.join("thumbs").join(format!("{task_id}.jpg"));
-        let resp = client.get(url).send().await?;
+        let (ua_opt, referer_opt) = media_request_headers(platform);
+        let mut req = client.get(url);
+        if let Some(referer) = referer_opt {
+            req = req.header("Referer", referer);
+        }
+        if let Some(ua) = ua_opt {
+            req = req.header("User-Agent", ua);
+        }
+        let resp = req.send().await?;
         if !resp.status().is_success() {
             return Err(anyhow!("thumb http {}", resp.status()));
         }
@@ -1086,6 +1203,52 @@ impl AppCore {
             media_kind: task.media_kind.clone(),
             should_scan_media: false,
         });
+    }
+}
+
+fn detect_task_platform(task: &DownloadTask) -> Platform {
+    if task.tweet_id.starts_with("dy:") {
+        Platform::Douyin
+    } else if task.tweet_id.starts_with("ig:") {
+        Platform::Instagram
+    } else if !task.source_url.is_empty() {
+        Platform::detect_from_url(&task.source_url)
+    } else {
+        Platform::detect_from_url(&task.media_url)
+    }
+}
+
+fn media_request_headers(platform: Platform) -> (Option<&'static str>, Option<&'static str>) {
+    match platform {
+        Platform::Douyin => (
+            Some(douyin::MOBILE_SAFARI_UA),
+            Some("https://www.iesdouyin.com/"),
+        ),
+        Platform::Instagram => (
+            Some("Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"),
+            None,
+        ),
+        Platform::X => (None, Some("https://x.com/")),
+    }
+}
+
+fn build_media_filename(
+    platform: Platform,
+    safe_author: &str,
+    content_id: &str,
+    item_index: i32,
+    ext: &str,
+) -> String {
+    match platform {
+        Platform::X => format!("@{safe_author}_{content_id}_{item_index}.{ext}"),
+        Platform::Instagram => {
+            let short_id = content_id.strip_prefix("ig:").unwrap_or(content_id);
+            format!("ig_@{safe_author}_{short_id}_{item_index}.{ext}")
+        }
+        Platform::Douyin => {
+            let short_id = content_id.strip_prefix("dy:").unwrap_or(content_id);
+            format!("dy_@{safe_author}_{short_id}_{item_index}.{ext}")
+        }
     }
 }
 

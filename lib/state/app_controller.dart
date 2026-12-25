@@ -10,6 +10,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../src/rust/api/prismx_api.dart' as api;
 import '../src/rust/core/models.dart';
 import '../src/rust/frb_generated.dart';
+import '../utils/formatters.dart';
+
+enum HistorySortBy { time, name, platform }
 
 extension AppSettingsCopy on AppSettings {
   AppSettings copyWith({
@@ -78,6 +81,8 @@ class AppController extends ChangeNotifier {
   static const _prefThemeMode = 'theme_mode';
   static const _prefSeedColor = 'seed_color';
   static const _prefEffectLevel = 'effect_level';
+  static const _prefHistorySortBy = 'history_sort_by';
+  static const _prefHistorySortAsc = 'history_sort_asc';
 
   static const seedOptions = <({String name, int color})>[
     (name: '极光蓝', color: 0xFF007AFF),
@@ -100,6 +105,50 @@ class AppController extends ChangeNotifier {
 
   List<DownloadTask> activeTasks = const [];
   List<DownloadTask> historyTasks = const [];
+  HistorySortBy historySortBy = HistorySortBy.time;
+  bool historySortAscending = false;
+
+  List<DownloadTask> get sortedHistoryTasks {
+    if (historyTasks.length <= 1) return historyTasks;
+    final list = List<DownloadTask>.of(historyTasks);
+    final dir = historySortAscending ? 1 : -1;
+    list.sort((a, b) {
+      int cmp;
+      switch (historySortBy) {
+        case HistorySortBy.time:
+          cmp = a.updatedAt.compareTo(b.updatedAt) * dir;
+        case HistorySortBy.name:
+          final nameA = a.author.isNotEmpty
+              ? a.author.toLowerCase()
+              : a.fileName.toLowerCase();
+          final nameB = b.author.isNotEmpty
+              ? b.author.toLowerCase()
+              : b.fileName.toLowerCase();
+          cmp = nameA.compareTo(nameB) * dir;
+          if (cmp == 0) {
+            cmp = a.fileName.toLowerCase().compareTo(b.fileName.toLowerCase()) * dir;
+          }
+        case HistorySortBy.platform:
+          final platA = _platformOrder(a);
+          final platB = _platformOrder(b);
+          cmp = platA.compareTo(platB) * dir;
+          if (cmp == 0) {
+            cmp = b.updatedAt.compareTo(a.updatedAt);
+          }
+      }
+      if (cmp != 0) return cmp;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return list;
+  }
+
+  static int _platformOrder(DownloadTask t) =>
+      switch (platformLabelFromUrl(t.sourceUrl, t.tweetId)) {
+        'X' => 0,
+        'Instagram' => 1,
+        '抖音' => 2,
+        _ => 3,
+      };
   AppSettings settings = const AppSettings(
     preferredQuality: 'best',
     maxConcurrent: 3,
@@ -151,6 +200,13 @@ class AppController extends ChangeNotifier {
       };
       seedColorValue = prefs.getInt(_prefSeedColor) ?? 0xFF007AFF;
       effectLevel = (prefs.getInt(_prefEffectLevel) ?? 2).clamp(0, 2);
+      final sortStr = prefs.getString(_prefHistorySortBy) ?? 'time';
+      historySortBy = switch (sortStr) {
+        'name' => HistorySortBy.name,
+        'platform' => HistorySortBy.platform,
+        _ => HistorySortBy.time,
+      };
+      historySortAscending = prefs.getBool(_prefHistorySortAsc) ?? false;
 
       await RustLib.init();
 
@@ -256,7 +312,7 @@ class AppController extends ChangeNotifier {
   Future<bool> submitRawText(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
-      onBanner?.call('请先粘贴 X / Twitter 链接', BannerLevel.warning);
+      onBanner?.call('请先粘贴 X / Instagram / 抖音链接', BannerLevel.warning);
       return false;
     }
     try {
@@ -333,6 +389,47 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       onBanner?.call('删除失败：$e', BannerLevel.error);
     }
+  }
+
+  Future<void> deleteTaskRecords(
+    Iterable<String> taskIds, {
+    bool deleteFile = false,
+  }) async {
+    final ids = taskIds.toSet().toList();
+    if (ids.isEmpty) return;
+    final byId = <String, DownloadTask>{
+      for (final t in activeTasks) t.id: t,
+      for (final t in historyTasks) t.id: t,
+    };
+    var deleted = 0;
+    String? lastError;
+    for (final taskId in ids) {
+      try {
+        if (deleteFile) {
+          final target = byId[taskId];
+          if (target != null && target.filePath.isNotEmpty) {
+            try {
+              await _channel.invokeMethod('deleteMedia', {
+                'path': target.filePath,
+              });
+            } catch (_) {}
+          }
+        }
+        await api.deleteTask(taskId: taskId, deleteFile: deleteFile);
+        deleted++;
+      } catch (e) {
+        lastError = e.toString();
+      }
+    }
+    if (deleted > 0) {
+      onBanner?.call(
+        deleteFile ? '已删除 $deleted 条记录与本地文件' : '已删除 $deleted 条记录',
+        BannerLevel.info,
+      );
+    } else if (lastError != null) {
+      onBanner?.call('删除失败：$lastError', BannerLevel.error);
+    }
+    await refreshAll();
   }
 
   Future<void> openMedia(String filePath, String mediaKind) async {
@@ -446,6 +543,25 @@ class AppController extends ChangeNotifier {
     _notifySettings();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_prefSeedColor, colorValue);
+  }
+
+  Future<void> setHistorySort({
+    HistorySortBy? sortBy,
+    bool? ascending,
+  }) async {
+    final nextSort = sortBy ?? historySortBy;
+    final nextAsc = ascending ?? historySortAscending;
+    if (nextSort == historySortBy && nextAsc == historySortAscending) return;
+    historySortBy = nextSort;
+    historySortAscending = nextAsc;
+    _notifyHistory();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefHistorySortBy, switch (nextSort) {
+      HistorySortBy.name => 'name',
+      HistorySortBy.platform => 'platform',
+      HistorySortBy.time => 'time',
+    });
+    await prefs.setBool(_prefHistorySortAsc, nextAsc);
   }
 
   Future<void> setEffectLevel(int level) async {
