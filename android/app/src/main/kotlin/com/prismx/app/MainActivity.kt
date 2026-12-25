@@ -104,27 +104,6 @@ class MainActivity : FlutterActivity() {
                             result.error("NOT_FOUND", "File not found", null)
                         }
                     }
-                    "shareMedia" -> {
-                        val path = call.argument<String>("path") ?: ""
-                        val mediaKind = call.argument<String>("mediaKind") ?: "video"
-                        val uri = resolveMediaUri(path)
-                        if (uri != null) {
-                            val mime = if (mediaKind == "image") "image/*" else "video/*"
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = mime
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            try {
-                                startActivity(Intent.createChooser(intent, null))
-                                result.success(true)
-                            } catch (t: Throwable) {
-                                result.error("SHARE_FAILED", t.message, null)
-                            }
-                        } else {
-                            result.error("NOT_FOUND", "File not found", null)
-                        }
-                    }
                     "ensureDownloadService" -> {
                         try {
                             val svcIntent = Intent(this, DownloadForegroundService::class.java).apply {

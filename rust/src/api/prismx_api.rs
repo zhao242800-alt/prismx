@@ -70,11 +70,15 @@ pub fn save_settings(settings: AppSettings) -> Result<(), String> {
 pub fn subscribe_events(sink: StreamSink<TaskEvent>) -> Result<(), String> {
     let core = AppCore::global().ok_or_else(|| "核心尚未初始化".to_string())?;
     let mut rx = core.subscribe();
-    std::thread::spawn(move || {
-        while let Ok(ev) = rx.blocking_recv() {
-            if sink.add(ev).is_err() {
-                break;
+    std::thread::spawn(move || loop {
+        match rx.blocking_recv() {
+            Ok(ev) => {
+                if sink.add(ev).is_err() {
+                    break;
+                }
             }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
     });
     Ok(())

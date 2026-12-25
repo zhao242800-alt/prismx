@@ -57,50 +57,6 @@ abstract final class AppGlyphs {
     ], role: GlyphRole.line),
   ]);
 
-  static const retry = Glyph([
-    GlyphPath('M19.5 12a7.5 7.5 0 1 1-2.2-5.3'),
-    GlyphPolyline([
-      GlyphVertex(14.5, 4.5),
-      GlyphVertex(18.5, 6.8),
-      GlyphVertex(15.8, 9.8),
-    ], role: GlyphRole.line),
-  ]);
-
-  static const trash = Glyph([
-    GlyphPolyline([
-      GlyphVertex(5, 7),
-      GlyphVertex(19, 7),
-    ], role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(7, 7),
-      GlyphVertex(8, 19.5, 1),
-      GlyphVertex(16, 19.5, 1),
-      GlyphVertex(17, 7),
-    ], role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(9.5, 4.5),
-      GlyphVertex(14.5, 4.5),
-    ], role: GlyphRole.line),
-  ]);
-
-  static const share = Glyph([
-    GlyphPolyline([
-      GlyphVertex(12, 14.5),
-      GlyphVertex(12, 4),
-    ], role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(8.2, 7.8),
-      GlyphVertex(12, 4, 0.4),
-      GlyphVertex(15.8, 7.8),
-    ], role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(5.5, 12.5),
-      GlyphVertex(5.5, 19, 1.2),
-      GlyphVertex(18.5, 19, 1.2),
-      GlyphVertex(18.5, 12.5),
-    ], role: GlyphRole.line),
-  ]);
-
   static const link = Glyph([
     GlyphPolyline([
       GlyphVertex(10, 14),
@@ -211,13 +167,5 @@ abstract final class AppGlyphs {
     GlyphCircle(9, 10, 1.2, role: GlyphRole.line, solid: true),
     GlyphCircle(14.5, 9.5, 1.2, role: GlyphRole.line, solid: true),
     GlyphCircle(15.5, 14, 1.2, role: GlyphRole.line, solid: true),
-  ]);
-
-  static const check = Glyph([
-    GlyphPolyline([
-      GlyphVertex(5.5, 12.5),
-      GlyphVertex(10, 17, 0.4),
-      GlyphVertex(18.5, 7.5),
-    ], role: GlyphRole.line),
   ]);
 }

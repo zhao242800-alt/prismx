@@ -106,6 +106,7 @@ class DownloadForegroundService : Service(), NativeEventCallback {
 
         when (intent?.action) {
             ACTION_ATTACH -> {
+                NativeBridge.syncActiveTasks()
                 if (activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()) {
                     cancelCompletionHold()
                     updateSummaryNotification()
@@ -121,7 +122,7 @@ class DownloadForegroundService : Service(), NativeEventCallback {
                     val res = NativeBridge.enqueueText(raw)
                     if (!res.startsWith("OK:")) {
                         val err = res.removePrefix("ERR:")
-                        postResultNotification("err_${System.currentTimeMillis()}", "未识别到 X 链接", err, null, null, null)
+                        postResultNotification("err_${System.currentTimeMillis()}", "无法开始下载", err, null, null, null)
                     } else if (activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()) {
                         updateSummaryNotification()
                     }

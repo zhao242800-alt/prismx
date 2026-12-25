@@ -105,11 +105,16 @@ class AppController extends ChangeNotifier {
 
   List<DownloadTask> activeTasks = const [];
   List<DownloadTask> historyTasks = const [];
+  List<DownloadTask>? _cachedSortedHistory;
   HistorySortBy historySortBy = HistorySortBy.time;
   bool historySortAscending = false;
 
   List<DownloadTask> get sortedHistoryTasks {
-    if (historyTasks.length <= 1) return historyTasks;
+    final cached = _cachedSortedHistory;
+    if (cached != null) return cached;
+    if (historyTasks.length <= 1) {
+      return _cachedSortedHistory = historyTasks;
+    }
     final list = List<DownloadTask>.of(historyTasks);
     final dir = historySortAscending ? 1 : -1;
     list.sort((a, b) {
@@ -139,7 +144,7 @@ class AppController extends ChangeNotifier {
       if (cmp != 0) return cmp;
       return b.updatedAt.compareTo(a.updatedAt);
     });
-    return list;
+    return _cachedSortedHistory = list;
   }
 
   static int _platformOrder(DownloadTask t) =>
@@ -291,6 +296,7 @@ class AppController extends ChangeNotifier {
       historyTasks = nextHistory;
       _notifyTasks();
       if (historyChanged) {
+        _cachedSortedHistory = null;
         _notifyHistory();
       }
     } catch (_) {}
@@ -444,33 +450,11 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> shareMedia(String filePath, String mediaKind) async {
-    if (filePath.isEmpty) return;
-    try {
-      await _channel.invokeMethod('shareMedia', {
-        'path': filePath,
-        'mediaKind': mediaKind,
-      });
-    } catch (e) {
-      onBanner?.call('分享失败：$e', BannerLevel.error);
-    }
-  }
-
   Future<void> clearFinishedQueue() async {
     try {
       await api.clearNonRunningTasks();
       await refreshAll();
     } catch (_) {}
-  }
-
-  Future<void> redownload(DownloadTask task) async {
-    try {
-      await _ensureDownloadService();
-      await api.submitUrl(rawText: task.sourceUrl);
-      await refreshAll();
-    } catch (e) {
-      onBanner?.call('重新下载失败：$e', BannerLevel.error);
-    }
   }
 
   Future<void> _syncStorageLabels() async {
@@ -554,6 +538,7 @@ class AppController extends ChangeNotifier {
     if (nextSort == historySortBy && nextAsc == historySortAscending) return;
     historySortBy = nextSort;
     historySortAscending = nextAsc;
+    _cachedSortedHistory = null;
     _notifyHistory();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHistorySortBy, switch (nextSort) {
@@ -619,10 +604,17 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> requestNotificationPermission() async {
+  Future<void> requestNotificationPermission({
+    bool openSettingsIfDenied = false,
+  }) async {
     final res = await Permission.notification.request();
     notificationGranted = res.isGranted;
     _notifySettings();
+    if (!notificationGranted &&
+        openSettingsIfDenied &&
+        (res.isPermanentlyDenied || res.isRestricted)) {
+      await openAppSettings();
+    }
   }
 
   Future<void> checkClipboardForXUrl() async {

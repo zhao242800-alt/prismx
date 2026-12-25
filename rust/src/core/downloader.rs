@@ -7,7 +7,7 @@ use crate::core::parser::{
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use reqwest::{Client, Proxy};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -61,22 +61,46 @@ impl AppCore {
         let pictures_path = PathBuf::from(&pictures_dir);
         std::fs::create_dir_all(&data_path).ok();
         std::fs::create_dir_all(data_path.join("thumbs")).ok();
-        // Clean up stale staging artifacts from prior interrupted runs
+        let db_path = data_path.join("prismx.db");
+        let db = Arc::new(Database::open(&db_path)?);
+        db.mark_interrupted_tasks_failed().ok();
+
+        // Clean up stale staging artifacts while preserving paused resume caches
+        // and any completed files still referencing staging/.
         let staging_dir = data_path.join("staging");
+        let staging_prefix = staging_dir.to_string_lossy().to_string();
+        let mut keep_staging_ids: HashSet<String> = HashSet::new();
+        if let Ok(active) = db.list_active_tasks() {
+            for t in active {
+                if t.status == TaskStatus::Paused.as_str() {
+                    keep_staging_ids.insert(t.id);
+                }
+            }
+        }
+        if let Ok(history) = db.list_history_tasks() {
+            for t in history {
+                if !staging_prefix.is_empty() && t.file_path.starts_with(&staging_prefix) {
+                    keep_staging_ids.insert(t.id);
+                }
+            }
+        }
         if let Ok(entries) = std::fs::read_dir(&staging_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    std::fs::remove_dir_all(path).ok();
+                    let keep = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|name| keep_staging_ids.contains(name))
+                        .unwrap_or(false);
+                    if !keep {
+                        std::fs::remove_dir_all(path).ok();
+                    }
                 } else if path.extension().and_then(|s| s.to_str()) == Some("part") {
                     std::fs::remove_file(path).ok();
                 }
             }
         }
-
-        let db_path = data_path.join("prismx.db");
-        let db = Arc::new(Database::open(&db_path)?);
-        db.mark_interrupted_tasks_failed().ok();
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -124,6 +148,75 @@ impl AppCore {
         }
     }
 
+    pub fn sync_active_tasks_to_native(&self) {
+        let Ok(tasks) = self.db.list_active_tasks() else {
+            return;
+        };
+        let guard = self.native_listener.read().unwrap();
+        let Some(listener) = guard.as_ref() else {
+            return;
+        };
+        for task in tasks {
+            let status = TaskStatus::from_db(&task.status);
+            if !matches!(
+                status,
+                TaskStatus::Queued
+                    | TaskStatus::Parsing
+                    | TaskStatus::Downloading
+                    | TaskStatus::Paused
+            ) {
+                continue;
+            }
+            let title = match status {
+                TaskStatus::Paused => {
+                    if task.author.is_empty() {
+                        "已暂停下载".to_string()
+                    } else {
+                        format!("@{} 已暂停", task.author)
+                    }
+                }
+                TaskStatus::Parsing => {
+                    format!(
+                        "正在解析 {} 链接",
+                        detect_task_platform(&task).label()
+                    )
+                }
+                TaskStatus::Downloading => {
+                    if task.author.is_empty() {
+                        "正在下载".to_string()
+                    } else {
+                        format!("@{} 下载中", task.author)
+                    }
+                }
+                _ => {
+                    if task.author.is_empty() {
+                        "已加入下载队列".to_string()
+                    } else {
+                        format!("@{} 已加入队列", task.author)
+                    }
+                }
+            };
+            let message = if !task.file_name.is_empty() {
+                task.file_name.clone()
+            } else {
+                task.source_url.clone()
+            };
+            listener(TaskEvent {
+                task_id: task.id,
+                status: task.status,
+                progress: task.progress,
+                bytes_downloaded: task.bytes_downloaded,
+                bytes_total: task.bytes_total,
+                speed_bps: task.speed_bps,
+                title,
+                message,
+                file_path: String::new(),
+                media_kind: task.media_kind,
+                should_scan_media: false,
+            });
+        }
+    }
+
     fn get_client(&self, settings: &AppSettings) -> Result<Client> {
         let proxy_key = Self::normalize_proxy_key(&settings.proxy_url);
         if let Some((cached_key, client)) = self.client_cache.lock().unwrap().as_ref() {
@@ -132,7 +225,7 @@ impl AppCore {
             }
         }
         let mut builder = Client::builder()
-            .timeout(Duration::from_secs(60))
+            .read_timeout(Duration::from_secs(45))
             .connect_timeout(Duration::from_secs(20))
             .user_agent("Mozilla/5.0 (Linux; Android 14) PrismX/1.0");
 
@@ -151,7 +244,7 @@ impl AppCore {
             return Ok(client.clone());
         }
         let client = Client::builder()
-            .timeout(Duration::from_secs(60))
+            .read_timeout(Duration::from_secs(45))
             .connect_timeout(Duration::from_secs(20))
             .user_agent(douyin::MOBILE_SAFARI_UA)
             .build()?;
@@ -1079,8 +1172,28 @@ impl AppCore {
 
             let elapsed = last_emit.elapsed();
             if elapsed >= Duration::from_millis(250) {
-                if *cancel_rx.borrow() != StopSignal::None {
-                    continue;
+                let sig = *cancel_rx.borrow();
+                if sig != StopSignal::None {
+                    if sig == StopSignal::Pause {
+                        file.flush().await.ok();
+                        drop(file);
+                        let progress = if total_size > 0 {
+                            (downloaded as f64 / total_size as f64).clamp(0.0, 0.99)
+                        } else {
+                            task.progress
+                        };
+                        task.bytes_downloaded = downloaded;
+                        task.bytes_total = total_size;
+                        task.progress = progress;
+                        task.speed_bps = 0;
+                        task.status = TaskStatus::Paused.as_str().to_string();
+                        task.updated_at = now_millis();
+                        self.db.upsert_task(task).ok();
+                        return Ok(StreamOutcome::Paused);
+                    }
+                    drop(file);
+                    tokio::fs::remove_file(&part_path).await.ok();
+                    return Ok(StreamOutcome::Cancelled);
                 }
                 let speed = ((downloaded.saturating_sub(last_bytes)) as f64
                     / elapsed.as_secs_f64().max(0.05)) as u64;
@@ -1114,6 +1227,11 @@ impl AppCore {
 
         file.flush().await?;
         drop(file);
+
+        if *cancel_rx.borrow() == StopSignal::Cancel {
+            tokio::fs::remove_file(&part_path).await.ok();
+            return Ok(StreamOutcome::Cancelled);
+        }
 
         // On Android, always keep the finished file in staging/<task_id>/<file_name>
         // so MediaStoreHelper commits it cleanly to the user's chosen MediaStore/SAF target.

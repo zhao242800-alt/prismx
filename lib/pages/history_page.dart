@@ -36,6 +36,7 @@ class _HistoryPageState extends State<HistoryPage> {
   void initState() {
     super.initState();
     widget.activeTab?.addListener(_handleTabChanged);
+    widget.controller.historyListenable.addListener(_syncSelectionWithHistory);
   }
 
   @override
@@ -45,12 +46,37 @@ class _HistoryPageState extends State<HistoryPage> {
       oldWidget.activeTab?.removeListener(_handleTabChanged);
       widget.activeTab?.addListener(_handleTabChanged);
     }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.historyListenable.removeListener(
+        _syncSelectionWithHistory,
+      );
+      widget.controller.historyListenable.addListener(
+        _syncSelectionWithHistory,
+      );
+    }
   }
 
   @override
   void dispose() {
     widget.activeTab?.removeListener(_handleTabChanged);
+    widget.controller.historyListenable.removeListener(
+      _syncSelectionWithHistory,
+    );
     super.dispose();
+  }
+
+  void _syncSelectionWithHistory() {
+    if (!mounted || (!_selectionMode && _selectedIds.isEmpty)) return;
+    final items = widget.controller.historyTasks;
+    final validIds = items.map((e) => e.id).toSet();
+    final beforeLen = _selectedIds.length;
+    _selectedIds.removeWhere((id) => !validIds.contains(id));
+    final shouldExit = _selectionMode && items.isEmpty;
+    if (_selectedIds.length != beforeLen || shouldExit) {
+      setState(() {
+        if (shouldExit) _selectionMode = false;
+      });
+    }
   }
 
   void _handleTabChanged() {
@@ -193,11 +219,6 @@ class _HistoryPageState extends State<HistoryPage> {
     final cs = context.colorScheme;
     final ctrl = widget.controller;
     final items = ctrl.sortedHistoryTasks;
-    final validIds = items.map((e) => e.id).toSet();
-    _selectedIds.removeWhere((id) => !validIds.contains(id));
-    if (_selectionMode && items.isEmpty) {
-      _selectionMode = false;
-    }
 
     final selectedCount = _selectedIds.length;
     final allSelected = items.isNotEmpty && selectedCount == items.length;

@@ -5,6 +5,7 @@ use crate::core::parser::{
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use reqwest::Client;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 const DISCORD_BOT_UA: &str =
@@ -36,16 +37,19 @@ static IG_URL_USERNAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub fn extract_instagram_url(text: &str) -> Option<String> {
-    if let Some(m) = IG_POST_URL_RE.find(text) {
+    if let Some(m) = IG_SHARE_URL_RE.find(text) {
         return Some(m.as_str().to_string());
     }
-    if let Some(m) = IG_SHARE_URL_RE.find(text) {
+    if let Some(m) = IG_POST_URL_RE.find(text) {
         return Some(m.as_str().to_string());
     }
     None
 }
 
 pub fn extract_shortcode(url: &str) -> Option<(String, String)> {
+    if IG_SHARE_URL_RE.is_match(url) {
+        return None;
+    }
     let caps = IG_POST_URL_RE.captures(url)?;
     let raw_kind = caps.get(1)?.as_str().to_ascii_lowercase();
     let kind = if raw_kind == "reel" || raw_kind == "reels" {
@@ -67,9 +71,7 @@ pub async fn resolve_and_parse(
     extracted_url: &str,
     settings: &AppSettings,
 ) -> Result<(String, ParsedTweet)> {
-    let resolved_url = if IG_SHARE_URL_RE.is_match(extracted_url)
-        && !IG_POST_URL_RE.is_match(extracted_url)
-    {
+    let resolved_url = if IG_SHARE_URL_RE.is_match(extracted_url) {
         resolve_redirect(client, extracted_url, DESKTOP_CHROME_UA)
             .await
             .unwrap_or_else(|_| extracted_url.to_string())
@@ -168,16 +170,26 @@ async fn parse_via_instafix(
 
     let is_carousel = og_images.iter().any(|u| u.contains("/grid/"));
     let mut media = Vec::new();
+    let mut seen_urls = HashSet::new();
     let mut skipped_images = 0usize;
 
     if is_carousel {
-        fetch_instafix_slides(client, shortcode, 1, settings, &mut media, &mut skipped_images)
-            .await;
+        fetch_instafix_slides(
+            client,
+            shortcode,
+            1,
+            settings,
+            &mut media,
+            &mut seen_urls,
+            &mut skipped_images,
+        )
+        .await;
     } else if let Some(video_url) = og_videos.into_iter().next() {
         let thumb = og_images
             .into_iter()
             .find(|u| !u.contains("/grid/"))
             .unwrap_or_else(|| format!("{INSTAFIX_BASE}/images/{shortcode}/1"));
+        seen_urls.insert(video_url.clone());
         media.push(ParsedMedia {
             kind: MediaKind::Video,
             url: video_url,
@@ -195,11 +207,13 @@ async fn parse_via_instafix(
                 2,
                 settings,
                 &mut media,
+                &mut seen_urls,
                 &mut skipped_images,
             )
             .await;
         }
     } else if let Some(img_url) = og_images.into_iter().find(|u| !u.contains("/grid/")) {
+        seen_urls.insert(img_url.clone());
         if settings.download_images {
             let ext = guess_ig_image_ext(&img_url);
             media.push(ParsedMedia {
@@ -221,6 +235,7 @@ async fn parse_via_instafix(
                 2,
                 settings,
                 &mut media,
+                &mut seen_urls,
                 &mut skipped_images,
             )
             .await;
@@ -245,6 +260,7 @@ async fn fetch_instafix_slides(
     start_idx: usize,
     settings: &AppSettings,
     media: &mut Vec<ParsedMedia>,
+    seen_urls: &mut HashSet<String>,
     skipped_images: &mut usize,
 ) {
     for idx in start_idx..=MAX_CAROUSEL_ITEMS {
@@ -281,6 +297,9 @@ async fn fetch_instafix_slides(
             .map(|u| absolutize_url(INSTAFIX_BASE, u));
 
         if let Some(video_url) = s_video {
+            if !seen_urls.insert(video_url.clone()) {
+                break;
+            }
             let thumb = s_image
                 .unwrap_or_else(|| format!("{INSTAFIX_BASE}/images/{shortcode}/{idx}"));
             media.push(ParsedMedia {
@@ -293,6 +312,9 @@ async fn fetch_instafix_slides(
                 ext: "mp4".to_string(),
             });
         } else if let Some(img_url) = s_image {
+            if !seen_urls.insert(img_url.clone()) {
+                break;
+            }
             if settings.download_images {
                 let ext = guess_ig_image_ext(&img_url);
                 media.push(ParsedMedia {
@@ -558,6 +580,18 @@ mod tests {
         assert_eq!(
             extract_instagram_url("share https://www.instagram.com/share/reel/BAJ123abc"),
             Some("https://www.instagram.com/share/reel/BAJ123abc".to_string())
+        );
+        assert_eq!(
+            extract_shortcode("https://www.instagram.com/share/reel/BAJ123abc"),
+            None
+        );
+        assert_eq!(
+            extract_shortcode("https://www.instagram.com/share/p/BAJ123abc"),
+            None
+        );
+        assert_eq!(
+            extract_instagram_url("share https://www.instagram.com/share/BAJ123abc"),
+            Some("https://www.instagram.com/share/BAJ123abc".to_string())
         );
     }
 }

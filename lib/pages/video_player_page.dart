@@ -298,12 +298,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _onScrubEnd() {
+    if (!_scrubbing) return;
     final ctrl = _controller;
-    if (_scrubbing) {
-      _seekToFraction(_scrubValue, force: true);
-    }
+    final shouldResume = _wasPlayingBeforeScrub;
+    _wasPlayingBeforeScrub = false;
+    _seekToFraction(_scrubValue, force: true);
     setState(() => _scrubbing = false);
-    if (ctrl != null && _wasPlayingBeforeScrub) ctrl.play();
+    if (ctrl != null && shouldResume) ctrl.play();
   }
 
   @override

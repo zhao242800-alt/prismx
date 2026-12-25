@@ -267,7 +267,9 @@ class SettingsPage extends StatelessWidget {
                 const Divider(height: 1),
                 Card(
                   fill: const Color(0x00000000),
-                  onPressed: ctrl.requestNotificationPermission,
+                  onPressed: () => ctrl.requestNotificationPermission(
+                    openSettingsIfDenied: true,
+                  ),
                   padding: EdgeInsets.zero,
                   child: ListRow(
                     title: const Text('通知权限'),

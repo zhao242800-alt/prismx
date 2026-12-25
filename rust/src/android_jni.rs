@@ -162,6 +162,16 @@ pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeCancelTask(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeSyncActiveTasks(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Some(core) = AppCore::global() {
+        core.sync_active_tasks_to_native();
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_prismx_app_NativeBridge_nativeUpdateTaskFilePath(
     mut env: JNIEnv,
     _class: JClass,

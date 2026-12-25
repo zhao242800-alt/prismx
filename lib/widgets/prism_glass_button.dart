@@ -11,7 +11,7 @@ class PrismGlassGooGroup extends StatelessWidget {
   const PrismGlassGooGroup({
     super.key,
     required this.children,
-    this.spacing = 7,
+    this.spacing = 10,
   });
 
   final List<Widget> children;
@@ -138,7 +138,8 @@ class PrismGlassButton extends StatelessWidget {
 
     Widget result = ElasticPress(
       enabled: enabled,
-      maxPull: inGoo ? 16 : 12,
+      maxGrowth: inGoo ? 9 : 12,
+      maxPull: inGoo ? 5.5 : 8,
       child: button,
     );
 

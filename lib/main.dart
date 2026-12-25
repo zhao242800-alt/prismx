@@ -212,6 +212,7 @@ class _HomeShellState extends State<_HomeShell> {
 
   void _selectTab(int i) {
     if (_tabIndex == i) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     if (!_dockDragged) {
       HapticFeedback.selectionClick();
     }

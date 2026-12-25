@@ -54,6 +54,9 @@ object NativeBridge {
     private external fun nativeCancelTask(taskId: String)
 
     @JvmStatic
+    private external fun nativeSyncActiveTasks()
+
+    @JvmStatic
     private external fun nativeUpdateTaskFilePath(taskId: String, filePath: String)
 
     @Synchronized
@@ -124,6 +127,10 @@ object NativeBridge {
 
     fun cancelTask(taskId: String) {
         if (ensureLoaded()) nativeCancelTask(taskId)
+    }
+
+    fun syncActiveTasks() {
+        if (ensureLoaded()) nativeSyncActiveTasks()
     }
 
     fun updateTaskFilePath(taskId: String, filePath: String) {

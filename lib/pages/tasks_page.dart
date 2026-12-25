@@ -30,8 +30,8 @@ class _TasksPageState extends State<TasksPage> {
   }
 
   Future<void> _submit([String? overrideText]) async {
+    if (_submitting) return;
     final text = overrideText ?? _urlController.text;
-    if (text.trim().isEmpty || _submitting) return;
     setState(() => _submitting = true);
     final ok = await widget.controller.submitRawText(text);
     if (ok && overrideText == null) {
@@ -112,6 +112,8 @@ class _TasksPageState extends State<TasksPage> {
                           minLines: 4,
                           maxLines: 6,
                           textInputAction: TextInputAction.done,
+                          onTapOutside: (_) =>
+                              FocusManager.instance.primaryFocus?.unfocus(),
                           style: AppTextStyle.body
                               .of(context)
                               .copyWith(color: cs.onSurface),
@@ -138,7 +140,6 @@ class _TasksPageState extends State<TasksPage> {
                               builder: (_, value, _) {
                                 final hasText = value.text.trim().isNotEmpty;
                                 return PrismGlassGooGroup(
-                                  spacing: 7,
                                   children: [
                                     PrismGlassButton(
                                       label: '清除',
@@ -228,10 +229,12 @@ class _TasksPageState extends State<TasksPage> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: PrismGlassButton(
-                      label: '一键下载',
+                      label: _submitting ? '解析中…' : '一键下载',
                       tone: PrismGlassTone.primary,
                       compact: true,
-                      onPressed: () => _submit(ctrl.detectedClipboardUrl),
+                      onPressed: _submitting
+                          ? null
+                          : () => _submit(ctrl.detectedClipboardUrl),
                     ),
                   ),
                 ],
@@ -416,7 +419,6 @@ class _ActiveTaskCard extends StatelessWidget {
             children: [
               if (isRunning)
                 PrismGlassGooGroup(
-                  spacing: 7,
                   children: [
                     PrismGlassButton(
                       label: '取消',
@@ -434,7 +436,6 @@ class _ActiveTaskCard extends StatelessWidget {
                 ),
               if (isPaused)
                 PrismGlassGooGroup(
-                  spacing: 7,
                   children: [
                     PrismGlassButton(
                       label: '取消',
@@ -452,7 +453,6 @@ class _ActiveTaskCard extends StatelessWidget {
                 ),
               if (isFailed || isCancelled)
                 PrismGlassGooGroup(
-                  spacing: 7,
                   children: [
                     PrismGlassButton(
                       label: '移除',

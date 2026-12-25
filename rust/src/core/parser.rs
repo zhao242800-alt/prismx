@@ -906,61 +906,43 @@ async fn parse_via_html_meta(
 }
 
 fn parse_meta_tags(html: &str, tweet_id: &str, settings: &AppSettings) -> Option<ParsedTweet> {
-    let mut video_urls: Vec<String> = Vec::new();
-    let mut image_urls: Vec<String> = Vec::new();
+    let meta = extract_meta_tags(html);
+    let video_urls: Vec<String> = meta
+        .all(&[
+            "og:video",
+            "og:video:secure_url",
+            "og:video:url",
+            "twitter:player:stream",
+        ])
+        .into_iter()
+        .filter(|val| val.contains(".mp4") || val.contains("video.twimg.com"))
+        .map(str::to_string)
+        .collect();
+    let image_urls: Vec<String> = meta
+        .all(&[
+            "og:image",
+            "og:image:secure_url",
+            "twitter:image",
+            "twitter:image:src",
+        ])
+        .into_iter()
+        .filter(|val| !val.contains("profile_images") && !val.contains("emoji"))
+        .map(str::to_string)
+        .collect();
+
     let mut author = "unknown".to_string();
-    let mut text_preview = String::new();
-
-    let mut handle_tag = |raw_key: &str, raw_val: &str| {
-        let key = raw_key.trim().to_ascii_lowercase();
-        let val = html_unescape(raw_val.trim());
-        if val.is_empty() {
-            return;
-        }
-        match key.as_str() {
-            "og:video" | "og:video:secure_url" | "og:video:url" | "twitter:player:stream" => {
-                if (val.contains(".mp4") || val.contains("video.twimg.com"))
-                    && !video_urls.contains(&val)
-                {
-                    video_urls.push(val);
+    if let Some(title) = meta.first(&["og:title"]) {
+        if let Some(pos) = title.find("(@") {
+            let rest = &title[pos + 2..];
+            if let Some(end) = rest.find(')') {
+                let name = rest[..end].trim();
+                if !name.is_empty() {
+                    author = name.to_string();
                 }
             }
-            "og:image" | "og:image:secure_url" | "twitter:image" | "twitter:image:src" => {
-                if !val.contains("profile_images")
-                    && !val.contains("emoji")
-                    && !image_urls.contains(&val)
-                {
-                    image_urls.push(val);
-                }
-            }
-            "og:title" => {
-                if let Some(pos) = val.find("(@") {
-                    let rest = &val[pos + 2..];
-                    if let Some(end) = rest.find(')') {
-                        let name = rest[..end].trim();
-                        if !name.is_empty() {
-                            author = name.to_string();
-                        }
-                    }
-                }
-            }
-            "og:description" | "description" if text_preview.is_empty() => {
-                text_preview = val.chars().take(120).collect();
-            }
-            _ => {}
-        }
-    };
-
-    for cap in META_PROP_CONTENT_RE.captures_iter(html) {
-        if let (Some(k), Some(v)) = (cap.get(1), cap.get(2)) {
-            handle_tag(k.as_str(), v.as_str());
         }
     }
-    for cap in META_CONTENT_PROP_RE.captures_iter(html) {
-        if let (Some(v), Some(k)) = (cap.get(1), cap.get(2)) {
-            handle_tag(k.as_str(), v.as_str());
-        }
-    }
+    let text_preview = truncate_preview(meta.first(&["og:description", "description"]));
 
     let mut media = Vec::new();
     let thumb = image_urls.first().cloned().unwrap_or_default();
