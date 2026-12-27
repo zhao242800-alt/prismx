@@ -53,7 +53,26 @@ jobs:
           flutter analyze lib test
           flutter test
 
+      - name: Decode Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/prismx-signing.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
       - name: Build release arm64-v8a APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --target-platform android-arm64
 
       - name: Prepare APK and release notes
@@ -67,11 +86,14 @@ jobs:
           BYTES=$(stat -c%s "${APK_NAME}")
           MB=$(awk "BEGIN {printf \"%.2f\", ${BYTES}/1048576}")
           SHA=$(sha256sum "${APK_NAME}" | awk '{print $1}')
+          CERT_SHA256=$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "${APK_NAME}" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          echo "Signing certificate SHA-256: ${CERT_SHA256}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "size_mb=${MB}" >> "$GITHUB_OUTPUT"
           echo "bytes=${BYTES}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         env:
@@ -79,10 +101,15 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           APK="${{ steps.meta.outputs.apk }}"
-          NOTES=$(printf "## PrismX %s\n\n### 新增与升级\n- **播放器液态玻璃升级（\`liquid_glass_widgets\`）**：改用成熟的 Flutter 液态玻璃组件库（iOS 27 \`ios27Clear\` / \`ios27Dark\`），底部播放栏共享单个 \`AdaptiveLiquidGlassLayer\` 与 \`LiquidGlassBlendGroup\` 液态融合，工具栏显隐使用 \`GlassMaterialize\` 过渡，适配「简洁 / 标准 / 极致」三档动效。\n- **设置页新增「检查更新」**：支持一键检查 GitHub Releases 最新版本（遵循 HTTP 代理设置）、查看更新日志、应用内流式下载 \`arm64-v8a\` APK（含实时进度条与取消下载）并一键调起系统安装。\n\n### 安装包信息\n- **文件**：\`%s\`\n- **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）\n- **签名**：debug keystore\n- **大小**：%s MB（%s bytes）\n- **SHA-256**：\`%s\`\n" \
-            "${TAG}" "${APK}" "${{ steps.meta.outputs.size_mb }}" "${{ steps.meta.outputs.bytes }}" "${{ steps.meta.outputs.sha256 }}")
+          NOTES=$(printf "## PrismX %s\n\n### 新增与升级\n- **播放器液态玻璃升级（\`liquid_glass_widgets\`）**：改用成熟的 Flutter 液态玻璃组件库（iOS 27 \`ios27Clear\` / \`ios27Dark\`），底部播放栏共享单个 \`AdaptiveLiquidGlassLayer\` 与 \`LiquidGlassBlendGroup\` 液态融合，工具栏显隐使用 \`GlassMaterialize\` 过渡，适配「简洁 / 标准 / 极致」三档动效。\n- **设置页新增「检查更新」**：支持一键检查 GitHub Releases 最新版本（遵循 HTTP 代理设置）、查看更新日志、应用内流式下载 \`arm64-v8a\` APK（含实时进度条与取消下载）并一键调起系统安装。\n\n### 安装包信息\n- **文件**：\`%s\`\n- **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）\n- **签名证书 SHA-256**：\`%s\`（与历史版本保持一致，支持覆盖安装）\n- **大小**：%s MB（%s bytes）\n- **SHA-256**：\`%s\`\n" \
+            "${TAG}" "${APK}" "${{ steps.meta.outputs.cert_sha256 }}" "${{ steps.meta.outputs.size_mb }}" "${{ steps.meta.outputs.bytes }}" "${{ steps.meta.outputs.sha256 }}")
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber
+            gh release edit "${TAG}" --notes "${NOTES}"
           else
             gh release create "${TAG}" "${APK}" --title "PrismX ${TAG}" --notes "${NOTES}"
           fi
+
+      - name: Clean up signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prismx-signing.keystore"
