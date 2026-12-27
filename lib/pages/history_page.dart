@@ -175,12 +175,14 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Widget _buildSortButton(AppController ctrl) {
-    return PopupAnchor(
-      targetBuilder: (open) => PrismGlassIconButton(
-        glyph: Glyphs.sort,
-        onPressed: open,
-      ),
-      popupBuilder: (_) => PopupMenu(
+    return ElasticPress(
+      child: PopupAnchor(
+        targetBuilder: (open) => PrismGlassIconButton(
+          glyph: Glyphs.sort,
+          elastic: false,
+          onPressed: open,
+        ),
+        popupBuilder: (_) => PopupMenu(
         items: [
           PopupMenuItem(
             label: '按时间',
@@ -210,6 +212,7 @@ class _HistoryPageState extends State<HistoryPage> {
             onPressed: () => ctrl.setHistorySort(ascending: true),
           ),
         ],
+      ),
       ),
     );
   }

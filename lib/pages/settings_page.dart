@@ -716,6 +716,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   String? _downloadedPath;
   String? _error;
   UpdateCancelToken? _cancelToken;
+  DateTime _lastProgressUiAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void dispose() {
@@ -726,6 +727,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   Future<void> _startDownload() async {
     if (_downloading) return;
     final token = UpdateCancelToken();
+    _lastProgressUiAt = DateTime.fromMillisecondsSinceEpoch(0);
     setState(() {
       _downloading = true;
       _received = 0;
@@ -739,6 +741,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         cancelToken: token,
         onProgress: (received, total) {
           if (!mounted) return;
+          final now = DateTime.now();
+          final finished = total > 0 && received >= total;
+          if (!finished &&
+              now.difference(_lastProgressUiAt).inMilliseconds < 80) {
+            return;
+          }
+          _lastProgressUiAt = now;
           setState(() {
             _received = received;
             if (total > 0) _total = total;
@@ -810,9 +819,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       ],
     ];
 
-    return Center(
-      child: AlertDialog(
-        title: '发现新版本 v${release.version}',
+    return PopScope(
+      canPop: !_downloading,
+      child: Center(
+        child: AlertDialog(
+          title: '发现新版本 v${release.version}',
         actions: actions,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -886,6 +897,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             ],
           ],
         ),
+      ),
       ),
     );
   }

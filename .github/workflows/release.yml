@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -50,7 +50,8 @@ jobs:
       - name: Install Flutter dependencies & run tests
         run: |
           flutter pub get
-          flutter analyze lib test
+          dart run tool/patch_liquid_glass_sdf.dart
+          flutter analyze lib test tool
           flutter test
 
       - name: Decode Android signing keystore

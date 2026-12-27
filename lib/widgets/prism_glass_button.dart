@@ -167,6 +167,7 @@ class PrismGlassIconButton extends StatelessWidget {
     this.iconSize = 18,
     this.color,
     this.absorbDrag = false,
+    this.elastic = true,
   });
 
   final Glyph glyph;
@@ -176,26 +177,35 @@ class PrismGlassIconButton extends StatelessWidget {
   final Color? color;
   final bool absorbDrag;
 
+  /// Wraps the button in [ElasticPress]. Set to `false` when placed inside
+  /// [PopupAnchor.targetBuilder] (and wrap [PopupAnchor] with [ElasticPress]
+  /// outside) so the popup snapshot captures the button at rest rather than
+  /// mid-swell.
+  final bool elastic;
+
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
     final glass = LiquidGlassScope.of(context);
     final enabled = onPressed != null;
-    Widget result = ElasticPress(
-      enabled: enabled,
-      child: TonalButtonTheme(
-        glass: glass,
-        size: size,
-        child: IconButton(
-          onPressed: onPressed,
-          icon: GlyphIcon(
-            glyph,
-            size: iconSize,
-            color: color ?? cs.onSurface,
-          ),
+    Widget result = TonalButtonTheme(
+      glass: glass,
+      size: size,
+      child: IconButton(
+        onPressed: onPressed,
+        icon: GlyphIcon(
+          glyph,
+          size: iconSize,
+          color: color ?? cs.onSurface,
         ),
       ),
     );
+    if (elastic) {
+      result = ElasticPress(
+        enabled: enabled,
+        child: result,
+      );
+    }
     if (absorbDrag) {
       result = GestureDetector(
         behavior: HitTestBehavior.translucent,

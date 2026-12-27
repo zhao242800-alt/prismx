@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'package:prism_ui/prism_ui.dart';
 
 import 'icons.dart';
@@ -67,6 +70,13 @@ class _PrismXAppState extends State<PrismXApp> with WidgetsBindingObserver {
       }
     };
     _controller.init();
+    // Pre-warm liquid_glass_widgets shaders after the first frame so opening
+    // VideoPlayerPage never stalls the route transition with shader compilation.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(
+        lgw.LiquidGlassWidgets.initialize(enablePerformanceMonitor: false),
+      );
+    });
   }
 
   @override

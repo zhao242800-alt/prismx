@@ -42,6 +42,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   DateTime _lastSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _orientationChanged = false;
   bool _playerInitStarted = false;
+  bool _routeSettled = false;
   Orientation? _lastOrientation;
   Animation<double>? _routeAnim;
 
@@ -61,12 +62,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
     _controlsAnim = AnimationController(
       vsync: this,
-      value: 1.0,
-      duration: const Duration(milliseconds: 220),
+      value: 0.0,
+      duration: const Duration(milliseconds: 110),
+      reverseDuration: const Duration(milliseconds: 95),
     );
     _controlsOpacity = CurvedAnimation(
       parent: _controlsAnim,
-      curve: Curves.easeOutCubic,
+      curve: Curves.easeOut,
+      reverseCurve: Curves.easeIn,
     );
     _zoomAnimController = AnimationController(
       vsync: this,
@@ -93,6 +96,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     if (!_playerInitStarted) {
       if (anim == null || anim.status == AnimationStatus.completed) {
         _playerInitStarted = true;
+        _routeSettled = true;
+        _controlsAnim.value = 1.0;
         _initPlayer();
       }
     }
@@ -101,6 +106,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void _onRouteAnimStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed && !_playerInitStarted) {
       _playerInitStarted = true;
+      if (mounted) {
+        setState(() => _routeSettled = true);
+        if (_controlsVisible) {
+          _controlsAnim.forward();
+        }
+      }
       _initPlayer();
     }
   }
@@ -119,12 +130,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         ctrl = VideoPlayerController.file(file);
       }
       await ctrl.initialize();
+      if (!mounted) {
+        await ctrl.dispose();
+        return;
+      }
       await ctrl.setLooping(true);
       await ctrl.play();
       if (mounted) {
         setState(() => _controller = ctrl);
       } else {
-        ctrl.dispose();
+        await ctrl.dispose();
       }
     } catch (e) {
       if (mounted) setState(() => _error = '无法播放视频: $e');
@@ -212,9 +227,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void _toggleControls() {
     final next = !_controlsVisible;
     setState(() => _controlsVisible = next);
-    if (!LiquidGlassScope.of(context)) {
-      _controlsAnim.value = next ? 1.0 : 0.0;
-    } else if (next) {
+    if (next) {
       _controlsAnim.forward();
     } else {
       _controlsAnim.reverse();
@@ -296,6 +309,76 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     super.dispose();
   }
 
+  static const lgw.LiquidGlassSettings _ultraGlassSettings =
+      lgw.LiquidGlassSettings(
+        glassColor: Color(0x24101218),
+        bodyMode: lgw.GlassBodyMode.clear,
+        saturation: 1.16,
+        blur: 1.5,
+        blurWeight: 1.0,
+        frost: 0,
+        thickness: 34,
+        refractiveIndex: 1.24,
+        lensModel: lgw.GlassLensModel.paraxial,
+        lightAngle: lgw.GlassDefaults.lightAngle,
+        lightIntensity: 0.16,
+        ambientStrength: 0.04,
+        fresnelStrength: 0.24,
+        chromaticAberration: 0.0,
+        edgeAbsorption: 0.0,
+        rimShade: 0.0,
+        rimShadeEnds: 0.0,
+        rimLight: 0.90,
+        shadowElevation: 0,
+        sizeAdaptive: true,
+      );
+
+  static const lgw.LiquidGlassSettings _standardGlassSettings =
+      lgw.LiquidGlassSettings(
+        glassColor: Color(0x32101218),
+        bodyMode: lgw.GlassBodyMode.clear,
+        saturation: 1.14,
+        blur: 4.0,
+        blurWeight: 1.0,
+        frost: 0,
+        thickness: 28,
+        refractiveIndex: 1.22,
+        lensModel: lgw.GlassLensModel.paraxial,
+        lightAngle: lgw.GlassDefaults.lightAngle,
+        lightIntensity: 0.14,
+        ambientStrength: 0.04,
+        fresnelStrength: 0.22,
+        chromaticAberration: 0.0,
+        edgeAbsorption: 0.0,
+        rimShade: 0.0,
+        rimShadeEnds: 0.0,
+        rimLight: 0.80,
+        shadowElevation: 0,
+        sizeAdaptive: true,
+      );
+
+  static const List<BoxShadow> _glassShadows = [
+    BoxShadow(
+      color: Color(0x42000000),
+      blurRadius: 16,
+      spreadRadius: -1,
+      offset: Offset(0, 6),
+    ),
+    BoxShadow(
+      color: Color(0x24000000),
+      blurRadius: 4,
+      offset: Offset(0, 1.5),
+    ),
+  ];
+
+  static const lgw.AnchorStretchSettings _buttonStretchSettings =
+      lgw.AnchorStretchSettings(
+        intensity: 0.42,
+        squashFactor: 0.28,
+        translationDamping: 0.20,
+        bounciness: 0.16,
+      );
+
   @override
   Widget build(BuildContext context) {
     final ctrl = _controller;
@@ -310,9 +393,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
     final lgw.GlassQuality glassQuality =
         ultra ? lgw.GlassQuality.premium : lgw.GlassQuality.standard;
-    final lgw.LiquidGlassSettings glassSettings = ultra
-        ? lgw.LiquidGlassSettings.ios27Clear
-        : lgw.LiquidGlassSettings.ios27Dark;
+    final lgw.LiquidGlassSettings glassSettings =
+        ultra ? _ultraGlassSettings : _standardGlassSettings;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -387,7 +469,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                         Image.file(
                                           File(widget.thumbPath),
                                           fit: BoxFit.contain,
-                                          cacheWidth: 720,
+                                          cacheWidth: 540,
                                           gaplessPlayback: true,
                                           errorBuilder: (_, _, _) =>
                                               const SizedBox.shrink(),
@@ -451,8 +533,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 ),
               ),
 
-              // Top floating toolbar powered by liquid_glass_widgets
-              Positioned(
+              // Top floating toolbar powered by liquid_glass_widgets.
+              // Deferred until the CardPageRoute push animation settles so
+              // BackdropFilter + SDF glass layers never stall route frames.
+              if (_routeSettled)
+                Positioned(
                 left: 0,
                 right: 0,
                 top: 0,
@@ -465,15 +550,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                         child: Row(
                           children: [
-                            _PlayerGlassVisibility(
+                            _PlayerGlassLayerScope(
                               glassOn: glassOn,
-                              visible: _controlsVisible,
-                              opacity: _controlsOpacity,
+                              visibilityAnimation: _controlsOpacity,
+                              quality: glassQuality,
+                              settings: glassSettings,
+                              shadows: _glassShadows,
+                              blendAmount: 0.0,
+                              clipExpansion: const EdgeInsets.all(24),
                               child: _PlayerGlassCircleButton(
                                 glassOn: glassOn,
+                                visibilityAnimation: _controlsOpacity,
                                 quality: glassQuality,
                                 settings: glassSettings,
-                                useOwnLayer: true,
+                                shadows: _glassShadows,
+                                stretchSettings: _buttonStretchSettings,
+                                useOwnLayer: false,
                                 size: 44,
                                 semanticLabel: '返回',
                                 onPressed: () {
@@ -534,17 +626,25 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                               ),
                             ),
                             const SizedBox(width: 12),
-                            _PlayerGlassVisibility(
+                            _PlayerGlassLayerScope(
                               glassOn: glassOn,
-                              visible: _controlsVisible,
-                              opacity: _controlsOpacity,
+                              visibilityAnimation: _controlsOpacity,
+                              quality: glassQuality,
+                              settings: glassSettings,
+                              shadows: _glassShadows,
+                              blendAmount: 0.0,
+                              clipExpansion: const EdgeInsets.all(24),
                               child: _PlayerGlassCircleButton(
                                 glassOn: glassOn,
+                                visibilityAnimation: _controlsOpacity,
                                 quality: glassQuality,
                                 settings: glassSettings,
-                                useOwnLayer: true,
+                                shadows: _glassShadows,
+                                stretchSettings: _buttonStretchSettings,
+                                useOwnLayer: false,
                                 size: 44,
-                                semanticLabel: isLandscape ? '切换竖屏' : '切换横屏',
+                                semanticLabel:
+                                    isLandscape ? '切换竖屏' : '切换横屏',
                                 onPressed: () {
                                   HapticFeedback.selectionClick();
                                   _toggleOrientation();
@@ -566,9 +666,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 ),
               ),
 
-              // Bottom floating playback bar sharing one AdaptiveLiquidGlassLayer
-              // so Play/Pause, Scrub capsule, and Mute share a single backdrop
-              // pass and fuse via LiquidGlassBlendGroup on Impeller.
+              // Bottom floating playback bar sharing one LiquidGlassLayer so
+              // Play/Pause, Scrub capsule, and Mute share a single backdrop
+              // pass, render SDF-matched depth shadows, and fuse cleanly on
+              // press/drag without per-button white glow rings.
               if (playerReady)
                 Positioned(
                   left: 0,
@@ -581,64 +682,74 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                         top: false,
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                          child: _PlayerGlassVisibility(
+                          child: _PlayerGlassLayerScope(
                             glassOn: glassOn,
-                            visible: _controlsVisible,
-                            opacity: _controlsOpacity,
-                            child: _BottomGlassBarScope(
-                              glassOn: glassOn,
-                              quality: glassQuality,
-                              settings: glassSettings,
-                              child: Row(
-                                children: [
-                                  _PlayerGlassCircleButton(
-                                    glassOn: glassOn,
-                                    quality: glassQuality,
-                                    settings: glassSettings,
-                                    useOwnLayer: false,
-                                    size: 52,
-                                    semanticLabel: '播放或暂停',
-                                    onPressed: _togglePlayPause,
-                                    icon: ValueListenableBuilder<
-                                        VideoPlayerValue>(
-                                      valueListenable: ctrl,
-                                      builder: (_, value, _) => GlyphIcon(
-                                        value.isPlaying
-                                            ? AppGlyphs.pause
-                                            : AppGlyphs.play,
-                                        size: 20,
-                                        color: const Color(0xFFFFFFFF),
-                                      ),
+                            visibilityAnimation: _controlsOpacity,
+                            quality: glassQuality,
+                            settings: glassSettings,
+                            shadows: _glassShadows,
+                            // Strictly below the 12dp gap so controls stay
+                            // cleanly separated at rest, and fuse smoothly
+                            // when inflated or stretched toward the scrub bar.
+                            blendAmount: 11.0,
+                            clipExpansion: const EdgeInsets.all(26),
+                            child: Row(
+                              children: [
+                                _PlayerGlassCircleButton(
+                                  glassOn: glassOn,
+                                  visibilityAnimation: _controlsOpacity,
+                                  quality: glassQuality,
+                                  settings: glassSettings,
+                                  shadows: _glassShadows,
+                                  stretchSettings: _buttonStretchSettings,
+                                  useOwnLayer: false,
+                                  size: 52,
+                                  semanticLabel: '播放或暂停',
+                                  onPressed: _togglePlayPause,
+                                  icon: ValueListenableBuilder<
+                                      VideoPlayerValue>(
+                                    valueListenable: ctrl,
+                                    builder: (_, value, _) => GlyphIcon(
+                                      value.isPlaying
+                                          ? AppGlyphs.pause
+                                          : AppGlyphs.play,
+                                      size: 20,
+                                      color: const Color(0xFFFFFFFF),
                                     ),
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: _PlayerGlassScrubCapsule(
-                                      glassOn: glassOn,
-                                      quality: glassQuality,
-                                      height: 52,
-                                      controller: ctrl,
-                                      scrubbing: _scrubbing,
-                                      scrubValue: _scrubValue,
-                                      onTap: _onScrubTap,
-                                      onStart: _onScrubStart,
-                                      onUpdate: _onScrubUpdate,
-                                      onEnd: _onScrubEnd,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  _PlayerGlassCircleButton(
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: _PlayerGlassScrubCapsule(
                                     glassOn: glassOn,
+                                    visibilityAnimation: _controlsOpacity,
                                     quality: glassQuality,
-                                    settings: glassSettings,
-                                    useOwnLayer: false,
-                                    size: 52,
-                                    semanticLabel: _muted ? '取消静音' : '静音',
-                                    onPressed: _toggleMute,
-                                    icon: _MuteIcon(muted: _muted, size: 22),
+                                    shadows: _glassShadows,
+                                    height: 52,
+                                    controller: ctrl,
+                                    scrubbing: _scrubbing,
+                                    scrubValue: _scrubValue,
+                                    onTap: _onScrubTap,
+                                    onStart: _onScrubStart,
+                                    onUpdate: _onScrubUpdate,
+                                    onEnd: _onScrubEnd,
                                   ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 12),
+                                _PlayerGlassCircleButton(
+                                  glassOn: glassOn,
+                                  visibilityAnimation: _controlsOpacity,
+                                  quality: glassQuality,
+                                  settings: glassSettings,
+                                  shadows: _glassShadows,
+                                  stretchSettings: _buttonStretchSettings,
+                                  useOwnLayer: false,
+                                  size: 52,
+                                  semanticLabel: _muted ? '取消静音' : '静音',
+                                  onPressed: _toggleMute,
+                                  icon: _MuteIcon(muted: _muted, size: 22),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -674,70 +785,96 @@ class _BarDragGuard extends StatelessWidget {
   }
 }
 
-/// Uses [lgw.GlassMaterialize] when Liquid Glass is active (driving the
-/// shader's own visibility uniforms without an outer OpacityLayer that would
-/// pop BackdropFilter), and plain [FadeTransition] when glass is disabled.
-class _PlayerGlassVisibility extends StatelessWidget {
-  const _PlayerGlassVisibility({
+/// Shared glass layer that drives pure fade-in/fade-out via
+/// [lgw.LiquidGlassSettings.visibility] (no slide, scale, or blur pop) while
+/// preserving SDF-matched depth shadows even in dark appearance.
+class _PlayerGlassLayerScope extends StatelessWidget {
+  const _PlayerGlassLayerScope({
     required this.glassOn,
-    required this.visible,
-    required this.opacity,
+    required this.visibilityAnimation,
+    required this.quality,
+    required this.settings,
+    required this.shadows,
+    required this.blendAmount,
+    required this.clipExpansion,
     required this.child,
   });
 
   final bool glassOn;
-  final bool visible;
-  final Animation<double> opacity;
+  final Animation<double> visibilityAnimation;
+  final lgw.GlassQuality quality;
+  final lgw.LiquidGlassSettings settings;
+  final List<BoxShadow> shadows;
+  final double blendAmount;
+  final EdgeInsets clipExpansion;
   final Widget child;
+
+  static bool get _canUseImpeller => ui.ImageFilter.isShaderFilterSupported;
 
   @override
   Widget build(BuildContext context) {
     if (!glassOn) {
-      return FadeTransition(opacity: opacity, child: child);
+      return FadeTransition(opacity: visibilityAnimation, child: child);
     }
-    return lgw.GlassMaterialize(
-      visible: visible,
-      scaleFrom: 1.06,
-      contentSigma: 6.0,
+    final useFullRenderer =
+        _canUseImpeller && quality == lgw.GlassQuality.premium;
+
+    return AnimatedBuilder(
+      animation: visibilityAnimation,
       child: child,
+      builder: (_, child) {
+        final t = visibilityAnimation.value.clamp(0.0, 1.0);
+        final fadedSettings = t >= 1.0
+            ? settings
+            : settings.copyWith(visibility: t);
+
+        final scopeTree = lgw.GlassIsolationScope(
+          isolated: false,
+          child: lgw.InheritedLiquidGlass(
+            settings: fadedSettings,
+            quality: quality,
+            isBlurProvidedByAncestor: false,
+            hasExplicitSettings: true,
+            hasExplicitQuality: true,
+            child: (useFullRenderer && blendAmount > 0)
+                ? lgw.LiquidGlassBlendGroup(
+                    blend: blendAmount,
+                    child: child!,
+                  )
+                : child!,
+          ),
+        );
+        if (!useFullRenderer) {
+          return scopeTree;
+        }
+        return lgw.LiquidGlassLayer(
+          settings: fadedSettings,
+          shadows: shadows,
+          clipExpansion: clipExpansion,
+          child: scopeTree,
+        );
+      },
     );
   }
 }
 
-class _BottomGlassBarScope extends StatelessWidget {
-  const _BottomGlassBarScope({
-    required this.glassOn,
-    required this.quality,
-    required this.settings,
-    required this.child,
-  });
-
-  final bool glassOn;
-  final lgw.GlassQuality quality;
-  final lgw.LiquidGlassSettings settings;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!glassOn) return child;
-    return lgw.AdaptiveLiquidGlassLayer(
-      quality: quality,
-      settings: settings,
-      // Keep blendAmount strictly below the 12dp button gap so the SDF smooth
-      // minimum never deforms or fuses adjacent controls at rest, while still
-      // allowing soft liquid fusion if a button stretches close on press.
-      blendAmount: 8.0,
-      clipExpansion: const EdgeInsets.all(14),
-      child: child,
-    );
-  }
+List<BoxShadow> _scaleShadows(List<BoxShadow> shadows, double opacity) {
+  if (opacity <= 0.001) return const [];
+  if (opacity >= 0.999) return shadows;
+  return [
+    for (final s in shadows)
+      s.copyWith(color: s.color.withValues(alpha: s.color.a * opacity)),
+  ];
 }
 
 class _PlayerGlassCircleButton extends StatelessWidget {
   const _PlayerGlassCircleButton({
     required this.glassOn,
+    required this.visibilityAnimation,
     required this.quality,
     required this.settings,
+    required this.shadows,
+    required this.stretchSettings,
     required this.useOwnLayer,
     required this.size,
     required this.onPressed,
@@ -746,8 +883,11 @@ class _PlayerGlassCircleButton extends StatelessWidget {
   });
 
   final bool glassOn;
+  final Animation<double> visibilityAnimation;
   final lgw.GlassQuality quality;
   final lgw.LiquidGlassSettings settings;
+  final List<BoxShadow> shadows;
+  final lgw.AnchorStretchSettings stretchSettings;
   final bool useOwnLayer;
   final double size;
   final VoidCallback onPressed;
@@ -764,9 +904,10 @@ class _PlayerGlassCircleButton extends StatelessWidget {
         child: DecoratedBox(
           decoration: ShapeDecoration(
             color: const Color(0xA61C1C1E),
+            shadows: shadows,
             shape: RoundedSuperellipseBorder(
               borderRadius: radius,
-              side: const BorderSide(color: Color(0x33FFFFFF), width: 0.7),
+              side: const BorderSide(color: Color(0x38FFFFFF), width: 0.7),
             ),
           ),
           child: SizedBox(
@@ -778,16 +919,44 @@ class _PlayerGlassCircleButton extends StatelessWidget {
       );
     }
 
-    return lgw.GlassIconButton(
-      size: size,
+    final needsFallbackShadow =
+        !ui.ImageFilter.isShaderFilterSupported ||
+        quality != lgw.GlassQuality.premium;
+
+    // Use GlassButton.custom with glowRadius: 0 and ambientBaseLight: 0 so
+    // pressing/fusing inside LiquidGlassBlendGroup never stamps an individual
+    // clipped white circle or milky fog over the liquid neck; cap press
+    // inflation at 1.16x so the icon stays sharp when enlarged.
+    // Use LiquidOval so dragging in any direction stretches into a true smooth
+    // ellipse (never a flat-sided rounded rectangle); tool/patch_liquid_glass_sdf.dart
+    // fixes upstream sdfEllipse's (0,0) clamp so the center has zero pinhole dot.
+    final button = lgw.GlassButton.custom(
+      onTap: onPressed,
+      width: size,
+      height: size,
       useOwnLayer: useOwnLayer,
       quality: quality,
       settings: useOwnLayer ? settings : null,
-      shape: lgw.GlassIconButtonShape.circle,
-      iconColor: const Color(0xFFFFFFFF),
-      semanticLabel: semanticLabel,
-      onPressed: onPressed,
-      icon: icon,
+      shape: const lgw.LiquidOval(),
+      interactionScale: 1.16,
+      glowRadius: 0.0,
+      ambientBaseLight: 0.0,
+      anchorStretchSettings: stretchSettings,
+      label: semanticLabel ?? '',
+      child: Center(child: icon),
+    );
+
+    if (!needsFallbackShadow) return button;
+    return AnimatedBuilder(
+      animation: visibilityAnimation,
+      child: button,
+      builder: (_, child) => DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          boxShadow: _scaleShadows(shadows, visibilityAnimation.value),
+        ),
+        child: child,
+      ),
     );
   }
 }
@@ -795,7 +964,9 @@ class _PlayerGlassCircleButton extends StatelessWidget {
 class _PlayerGlassScrubCapsule extends StatelessWidget {
   const _PlayerGlassScrubCapsule({
     required this.glassOn,
+    required this.visibilityAnimation,
     required this.quality,
+    required this.shadows,
     required this.height,
     required this.controller,
     required this.scrubbing,
@@ -807,7 +978,9 @@ class _PlayerGlassScrubCapsule extends StatelessWidget {
   });
 
   final bool glassOn;
+  final Animation<double> visibilityAnimation;
   final lgw.GlassQuality quality;
+  final List<BoxShadow> shadows;
   final double height;
   final VideoPlayerController controller;
   final bool scrubbing;
@@ -879,9 +1052,10 @@ class _PlayerGlassScrubCapsule extends StatelessWidget {
           color: scrubbing
               ? const Color(0xC228282C)
               : const Color(0xA61C1C1E),
+          shadows: shadows,
           shape: RoundedSuperellipseBorder(
             borderRadius: BorderRadius.circular(height / 2),
-            side: const BorderSide(color: Color(0x33FFFFFF), width: 0.7),
+            side: const BorderSide(color: Color(0x38FFFFFF), width: 0.7),
           ),
         ),
         child: SizedBox(
@@ -894,15 +1068,42 @@ class _PlayerGlassScrubCapsule extends StatelessWidget {
       );
     }
 
-    return lgw.GlassContainer(
+    final needsFallbackShadow =
+        !ui.ImageFilter.isShaderFilterSupported ||
+        quality != lgw.GlassQuality.premium;
+
+    Widget capsule = lgw.GlassContainer(
       height: height,
       useOwnLayer: false,
       quality: quality,
-      shape: lgw.LiquidRoundedSuperellipse(borderRadius: height / 2),
+      shape: const lgw.LiquidRoundedSuperellipse(
+        borderRadius: lgw.GlassDefaults.capsuleRadius,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 16),
       alignment: Alignment.center,
-      glowIntensity: scrubbing ? 0.35 : 0.0,
+      glowIntensity: scrubbing ? 0.28 : 0.0,
       child: content,
+    );
+
+    if (needsFallbackShadow) {
+      capsule = AnimatedBuilder(
+        animation: visibilityAnimation,
+        child: capsule,
+        builder: (_, child) => DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(height / 2),
+            boxShadow: _scaleShadows(shadows, visibilityAnimation.value),
+          ),
+          child: child,
+        ),
+      );
+    }
+
+    return AnimatedScale(
+      scale: scrubbing ? 1.015 : 1.0,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOutCubic,
+      child: capsule,
     );
   }
 }

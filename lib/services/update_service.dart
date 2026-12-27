@@ -230,7 +230,10 @@ class UpdateService {
       request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       request.headers.set(HttpHeaders.userAgentHeader, 'PrismX/$currentVersion');
       final response = await request.close().timeout(const Duration(seconds: 12));
-      final body = await response.transform(utf8.decoder).join();
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 404) {
         throw const HttpException('仓库暂未发布任何版本');
@@ -273,7 +276,11 @@ class UpdateService {
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
   }) async {
-    final safeName = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final rawSafe = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final safeName =
+        (rawSafe.isEmpty || rawSafe == '.' || rawSafe == '..')
+        ? 'update.apk'
+        : rawSafe;
     final updatesDir = Directory('$cacheDir/updates');
     if (!await updatesDir.exists()) {
       await updatesDir.create(recursive: true);
@@ -326,9 +333,16 @@ class UpdateService {
       if (cancelToken?.isCancelled == true) {
         throw const UpdateCancelledException();
       }
-      if (await finalFile.exists()) {
-        await finalFile.delete();
-      }
+      // Clean up stale APKs from previous updates so cache doesn't grow unbounded.
+      try {
+        await for (final entity in updatesDir.list()) {
+          if (entity is File && entity.path != partFile.path) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
       return await partFile.rename(finalFile.path);
     } catch (e) {
       if (sink != null) {

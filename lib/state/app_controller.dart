@@ -694,6 +694,9 @@ class AppController extends ChangeNotifier {
     if (url == null || url.isEmpty) {
       throw const HttpException('该版本未提供 APK 安装包');
     }
+    if (appCacheDir.isEmpty) {
+      await _loadAppInfo();
+    }
     final dir = appCacheDir.isNotEmpty ? appCacheDir : Directory.systemTemp.path;
     final name =
         (release.apkFileName != null && release.apkFileName!.isNotEmpty)
