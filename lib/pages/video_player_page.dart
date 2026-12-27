@@ -611,7 +611,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
+                                  const SizedBox(width: 12),
                                   Expanded(
                                     child: _PlayerGlassScrubCapsule(
                                       glassOn: glassOn,
@@ -626,7 +626,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                                       onEnd: _onScrubEnd,
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
+                                  const SizedBox(width: 12),
                                   _PlayerGlassCircleButton(
                                     glassOn: glassOn,
                                     quality: glassQuality,
@@ -723,7 +723,10 @@ class _BottomGlassBarScope extends StatelessWidget {
     return lgw.AdaptiveLiquidGlassLayer(
       quality: quality,
       settings: settings,
-      blendAmount: 20.0,
+      // Keep blendAmount strictly below the 12dp button gap so the SDF smooth
+      // minimum never deforms or fuses adjacent controls at rest, while still
+      // allowing soft liquid fusion if a button stretches close on press.
+      blendAmount: 8.0,
       clipExpansion: const EdgeInsets.all(14),
       child: child,
     );
