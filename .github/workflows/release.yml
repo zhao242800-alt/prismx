@@ -79,17 +79,8 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           APK="${{ steps.meta.outputs.apk }}"
-          NOTES=$(cat <<EOF
-          ## PrismX ${TAG}
-
-          ### 安装包信息
-          - **文件**：\`${APK}\`
-          - **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）
-          - **签名**：debug keystore
-          - **大小**：${{ steps.meta.outputs.size_mb }} MB（${{ steps.meta.outputs.bytes }} bytes）
-          - **SHA-256**：\`${{ steps.meta.outputs.sha256 }}\`
-          EOF
-          )
+          NOTES=$(printf "## PrismX %s\n\n### 新增与升级\n- **播放器液态玻璃升级（\`liquid_glass_widgets\`）**：改用成熟的 Flutter 液态玻璃组件库（iOS 27 \`ios27Clear\` / \`ios27Dark\`），底部播放栏共享单个 \`AdaptiveLiquidGlassLayer\` 与 \`LiquidGlassBlendGroup\` 液态融合，工具栏显隐使用 \`GlassMaterialize\` 过渡，适配「简洁 / 标准 / 极致」三档动效。\n- **设置页新增「检查更新」**：支持一键检查 GitHub Releases 最新版本（遵循 HTTP 代理设置）、查看更新日志、应用内流式下载 \`arm64-v8a\` APK（含实时进度条与取消下载）并一键调起系统安装。\n\n### 安装包信息\n- **文件**：\`%s\`\n- **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）\n- **签名**：debug keystore\n- **大小**：%s MB（%s bytes）\n- **SHA-256**：\`%s\`\n" \
+            "${TAG}" "${APK}" "${{ steps.meta.outputs.size_mb }}" "${{ steps.meta.outputs.bytes }}" "${{ steps.meta.outputs.sha256 }}")
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber
           else
