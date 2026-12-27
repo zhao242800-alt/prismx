@@ -86,4 +86,29 @@ void main() {
       expect(info.apkDownloadUrl, 'https://example.com/app.apk');
     });
   });
+
+  group('UpdateService.buildDownloadCandidates', () {
+    test('adds GitHub mirror fallbacks after direct URL', () {
+      const ghUrl =
+          'https://github.com/zhao242800-alt/prismx/releases/download/v1.2.1/PrismX-v1.2.1-arm64-v8a.apk';
+      final list = UpdateService.buildDownloadCandidates(ghUrl);
+      expect(list.first.url, ghUrl);
+      expect(list.first.useProxy, isFalse);
+      expect(list.length, greaterThan(1));
+      expect(list[1].url, contains(ghUrl));
+      expect(list[1].useProxy, isFalse);
+    });
+
+    test('tries configured proxy first before direct and mirrors', () {
+      const ghUrl =
+          'https://github.com/zhao242800-alt/prismx/releases/download/v1.2.1/PrismX-v1.2.1-arm64-v8a.apk';
+      final list = UpdateService.buildDownloadCandidates(
+        ghUrl,
+        proxyUrl: 'http://127.0.0.1:7890',
+      );
+      expect(list[0], (url: ghUrl, useProxy: true));
+      expect(list[1], (url: ghUrl, useProxy: false));
+      expect(list.length, greaterThan(2));
+    });
+  });
 }

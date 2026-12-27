@@ -17,6 +17,10 @@ class UpdateCancelToken {
     }
   }
 
+  void removeListener(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
@@ -131,6 +135,36 @@ class UpdateService {
   static const String releasesUrl = '$repoUrl/releases';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
+
+  /// Fallback mirror prefixes used only when direct GitHub asset download fails
+  /// (e.g. `release-assets.githubusercontent.com` is blocked in mainland China).
+  /// Downloaded APKs are still verified for ZIP magic header, exact file size,
+  /// and Android's package signing certificate check on install.
+  static const List<String> _githubMirrorPrefixes = [
+    'https://gh-proxy.com/',
+    'https://gh-proxy.org/',
+    'https://hk.gh-proxy.com/',
+  ];
+
+  /// Builds ordered download attempts `(url, useProxy)` for a release APK URL.
+  static List<({String url, bool useProxy})> buildDownloadCandidates(
+    String url, {
+    String proxyUrl = '',
+  }) {
+    final trimmed = url.trim();
+    final hasProxy = proxyUrl.trim().isNotEmpty;
+    final candidates = <({String url, bool useProxy})>[];
+    if (hasProxy) {
+      candidates.add((url: trimmed, useProxy: true));
+    }
+    candidates.add((url: trimmed, useProxy: false));
+    if (trimmed.startsWith('https://github.com/')) {
+      for (final prefix in _githubMirrorPrefixes) {
+        candidates.add((url: '$prefix$trimmed', useProxy: false));
+      }
+    }
+    return candidates;
+  }
 
   /// Strips a leading `v`/`V` and any `+build` metadata.
   static String normalizeVersion(String raw) {
@@ -273,6 +307,7 @@ class UpdateService {
     required String cacheDir,
     required String fileName,
     String proxyUrl = '',
+    int expectedSize = 0,
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
   }) async {
@@ -288,85 +323,201 @@ class UpdateService {
     final finalFile = File('${updatesDir.path}/$safeName');
     final partFile = File('${updatesDir.path}/$safeName.part');
 
-    final client = _createClient(
-      proxyUrl: proxyUrl,
-      connectionTimeout: const Duration(seconds: 20),
-    );
-    cancelToken?.addListener(() => client.close(force: true));
+    final candidates = buildDownloadCandidates(url, proxyUrl: proxyUrl);
+    Object? lastError;
 
-    IOSink? sink;
-    try {
+    for (final candidate in candidates) {
       if (cancelToken?.isCancelled == true) {
         throw const UpdateCancelledException();
       }
-      final request = await client
-          .getUrl(Uri.parse(url))
-          .timeout(const Duration(seconds: 20));
-      request.followRedirects = true;
-      request.maxRedirects = 8;
-      request.headers.set(HttpHeaders.userAgentHeader, 'PrismX-Updater');
-      final response = await request.close().timeout(const Duration(seconds: 20));
+      try {
+        await _downloadSingleCandidate(
+          url: candidate.url,
+          proxyUrl: candidate.useProxy ? proxyUrl : '',
+          partFile: partFile,
+          expectedSize: expectedSize,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('下载安装包失败 (${response.statusCode})');
-      }
-
-      if (await partFile.exists()) {
-        await partFile.delete();
-      }
-      sink = partFile.openWrite();
-      final total = response.contentLength;
-      var received = 0;
-
-      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
         if (cancelToken?.isCancelled == true) {
           throw const UpdateCancelledException();
         }
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress?.call(received, total);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-
-      if (cancelToken?.isCancelled == true) {
-        throw const UpdateCancelledException();
-      }
-      // Clean up stale APKs from previous updates so cache doesn't grow unbounded.
-      try {
-        await for (final entity in updatesDir.list()) {
-          if (entity is File && entity.path != partFile.path) {
-            try {
-              await entity.delete();
-            } catch (_) {}
+        // Clean up stale APKs from previous updates so cache doesn't grow unbounded.
+        try {
+          await for (final entity in updatesDir.list()) {
+            if (entity is File && entity.path != partFile.path) {
+              try {
+                await entity.delete();
+              } catch (_) {}
+            }
           }
+        } catch (_) {}
+        return await partFile.rename(finalFile.path);
+      } on UpdateCancelledException {
+        if (await partFile.exists()) {
+          try {
+            await partFile.delete();
+          } catch (_) {}
         }
-      } catch (_) {}
-      return await partFile.rename(finalFile.path);
-    } catch (e) {
-      if (sink != null) {
-        try {
-          await sink.close();
-        } catch (_) {}
+        rethrow;
+      } catch (e) {
+        if (await partFile.exists()) {
+          try {
+            await partFile.delete();
+          } catch (_) {}
+        }
+        if (cancelToken?.isCancelled == true) {
+          throw const UpdateCancelledException();
+        }
+        lastError = e;
       }
-      if (await partFile.exists()) {
-        try {
-          await partFile.delete();
-        } catch (_) {}
-      }
+    }
+
+    if (lastError is TimeoutException) {
+      throw const HttpException('下载超时，可尝试在浏览器中打开下载');
+    }
+    if (lastError is SocketException) {
+      throw const HttpException('网络连接中断，请检查网络或代理设置');
+    }
+    if (lastError is HttpException) {
+      throw lastError;
+    }
+    throw HttpException('下载安装包失败：${lastError ?? '未知网络错误'}');
+  }
+
+  static Future<void> _downloadSingleCandidate({
+    required String url,
+    required String proxyUrl,
+    required File partFile,
+    required int expectedSize,
+    void Function(int received, int total)? onProgress,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    if (await partFile.exists()) {
+      await partFile.delete();
+    }
+
+    var received = 0;
+    var total = expectedSize > 0 ? expectedSize : -1;
+    var checkedHeader = false;
+
+    for (var attempt = 0; attempt < 2; attempt++) {
       if (cancelToken?.isCancelled == true) {
         throw const UpdateCancelledException();
       }
-      if (e is TimeoutException) {
-        throw const HttpException('下载超时，可尝试在浏览器中打开下载');
+      final client = _createClient(
+        proxyUrl: proxyUrl,
+        connectionTimeout: const Duration(seconds: 12),
+      );
+      void onCancel() => client.close(force: true);
+      cancelToken?.addListener(onCancel);
+      IOSink? sink;
+      try {
+        if (received == 0) {
+          onProgress?.call(0, total);
+        }
+        final request = await client
+            .getUrl(Uri.parse(url))
+            .timeout(const Duration(seconds: 12));
+        request.followRedirects = true;
+        request.maxRedirects = 8;
+        request.headers.set(HttpHeaders.userAgentHeader, 'PrismX-Updater');
+        if (received > 0) {
+          request.headers.set(HttpHeaders.rangeHeader, 'bytes=$received-');
+        }
+        final response = await request
+            .close()
+            .timeout(const Duration(seconds: 15));
+
+        final isResume = received > 0 && response.statusCode == 206;
+        if (received > 0 && response.statusCode == 200) {
+          // Server ignored Range; restart cleanly from 0.
+          received = 0;
+          checkedHeader = false;
+        } else if (!isResume &&
+            (response.statusCode < 200 || response.statusCode >= 300)) {
+          throw HttpException('下载安装包失败 (${response.statusCode})');
+        }
+
+        final contentType =
+            response.headers.contentType?.mimeType.toLowerCase() ?? '';
+        if (contentType.startsWith('text/')) {
+          throw HttpException('镜像返回异常内容 ($contentType)');
+        }
+
+        if (isResume && response.contentLength > 0) {
+          total = received + response.contentLength;
+        } else if (!isResume && response.contentLength > 0) {
+          total = response.contentLength;
+        }
+
+        sink = partFile.openWrite(
+          mode: isResume ? FileMode.append : FileMode.write,
+        );
+        final headerProbe = <int>[];
+
+        await for (final chunk in response.timeout(
+          const Duration(seconds: 25),
+        )) {
+          if (cancelToken?.isCancelled == true) {
+            throw const UpdateCancelledException();
+          }
+          if (!checkedHeader) {
+            headerProbe.addAll(chunk);
+            if (headerProbe.length >= 4) {
+              checkedHeader = true;
+              // APK is a ZIP archive starting with PK\x03\x04.
+              if (headerProbe[0] != 0x50 ||
+                  headerProbe[1] != 0x4B ||
+                  headerProbe[2] != 0x03 ||
+                  headerProbe[3] != 0x04) {
+                throw const HttpException('下载的文件不是有效的 APK 安装包');
+              }
+            }
+          }
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
+        }
+
+        await sink.flush();
+        await sink.close();
+        sink = null;
+
+        if (!checkedHeader || received == 0) {
+          throw const HttpException('下载的安装包内容不完整');
+        }
+        if (expectedSize > 0 && received != expectedSize) {
+          throw HttpException(
+            '安装包大小校验不一致 ($received / $expectedSize bytes)',
+          );
+        }
+        return;
+      } catch (e) {
+        if (sink != null) {
+          try {
+            await sink.flush();
+            await sink.close();
+          } catch (_) {}
+        }
+        if (cancelToken?.isCancelled == true) {
+          throw const UpdateCancelledException();
+        }
+        // Allow one mid-stream resume retry only if some bytes were received.
+        final canResume =
+            attempt == 0 &&
+            received > 0 &&
+            (e is SocketException ||
+                e is TimeoutException ||
+                e is HttpException && e.message.contains('Connection closed'));
+        if (!canResume) {
+          rethrow;
+        }
+      } finally {
+        cancelToken?.removeListener(onCancel);
+        client.close(force: true);
       }
-      if (e is SocketException) {
-        throw const HttpException('网络连接中断，请检查网络或代理设置');
-      }
-      rethrow;
-    } finally {
-      client.close(force: true);
     }
   }
 }

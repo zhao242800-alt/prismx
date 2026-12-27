@@ -729,6 +729,7 @@ class AppController extends ChangeNotifier {
       cacheDir: dir,
       fileName: name,
       proxyUrl: settings.proxyUrl,
+      expectedSize: release.apkSize,
       onProgress: onProgress,
       cancelToken: cancelToken,
     );
