@@ -108,7 +108,7 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           APK="${{ steps.meta.outputs.apk }}"
-          NOTES=$(printf "## PrismX %s\n\n### 新增与升级\n- **播放器液态玻璃升级（\`liquid_glass_widgets\`）**：改用成熟的 Flutter 液态玻璃组件库（iOS 27 \`ios27Clear\` / \`ios27Dark\`），底部播放栏共享单个 \`AdaptiveLiquidGlassLayer\` 与 \`LiquidGlassBlendGroup\` 液态融合，工具栏显隐使用 \`GlassMaterialize\` 过渡，适配「简洁 / 标准 / 极致」三档动效。\n- **设置页新增「检查更新」**：支持一键检查 GitHub Releases 最新版本（遵循 HTTP 代理设置）、查看更新日志、应用内流式下载 \`arm64-v8a\` APK（含实时进度条与取消下载）并一键调起系统安装。\n\n### 安装包信息\n- **文件**：\`%s\`\n- **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）\n- **签名证书 SHA-256**：\`%s\`（与历史版本保持一致，支持覆盖安装）\n- **大小**：%s MB（%s bytes）\n- **SHA-256**：\`%s\`\n" \
+          NOTES=$(printf "## PrismX %s\n\n### 更新内容\n- **全透明沉浸式小白条（Edge-to-Edge）**：修复 Android 13 / 平板等设备底部导航栏出现黑条的问题，原生与 Flutter 双端启用透明状态栏与手势小白条并随浅/深色自动反色。\n- **抖音国内直连免代理修复**：关闭 \`reqwest\` 重定向自动覆写 \`Referer\`，修复国内移动 CDN 节点返回 \`HTTP 403 Forbidden\` 导致不开代理无法下载抖音视频的问题，并增加 \`line=0/1\` 备用线路自动切换。\n- **播放器液态玻璃与流畅度打磨**：控制栏切换为快速纯淡入淡出（110ms/95ms）；升级精确欧氏椭圆距离场消除静止与拉伸时的白点与融合白圈；首帧预热着色器并延后挂载播放页顶栏消除打开掉帧；修复历史页排序按钮回弹跳变。\n- **安装包与依赖深度精简（体积缩减 ~3.6 MB）**：移除 \`shared_preferences\` 与 \`permission_handler\` 及 31 个传递依赖改为原生实现，开启 Rust Release LTO/strip 体积优化与 Android R8 资源收缩。\n\n### 安装包信息\n- **文件**：\`%s\`\n- **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）\n- **签名证书 SHA-256**：\`%s\`（与历史版本保持一致，支持覆盖安装）\n- **大小**：%s MB（%s bytes）\n- **SHA-256**：\`%s\`\n" \
             "${TAG}" "${APK}" "${{ steps.meta.outputs.cert_sha256 }}" "${{ steps.meta.outputs.size_mb }}" "${{ steps.meta.outputs.bytes }}" "${{ steps.meta.outputs.sha256 }}")
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber

@@ -12,9 +12,11 @@ import 'pages/history_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/tasks_page.dart';
 import 'state/app_controller.dart';
+import 'widgets/prism_page_bar.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   runApp(const PrismXApp());
 }
 
@@ -127,12 +129,18 @@ class _PrismXAppState extends State<PrismXApp> with WidgetsBindingObserver {
       darkTheme: _darkTheme,
       builder: (context, child) {
         final size = MediaQuery.sizeOf(context);
-        return ViewScope(
-          size: size,
-          isMobile: size.width < 600,
-          child: ScrollConfiguration(
-            behavior: const _PrismXScrollBehavior(),
-            child: child!,
+        final overlayStyle = prismSystemUiOverlayStyle(
+          Theme.of(context).brightness,
+        );
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: ViewScope(
+            size: size,
+            isMobile: size.width < 600,
+            child: ScrollConfiguration(
+              behavior: const _PrismXScrollBehavior(),
+              child: child!,
+            ),
           ),
         );
       },

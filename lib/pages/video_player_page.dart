@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 
 import '../icons.dart';
 import '../utils/formatters.dart';
+import '../widgets/prism_page_bar.dart';
 
 class VideoPlayerPage extends StatefulWidget {
   const VideoPlayerPage({
@@ -397,7 +398,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         ultra ? _ultraGlassSettings : _standardGlassSettings;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
+      value: prismSystemUiOverlayStyle(Brightness.dark),
       child: lgw.GlassTheme(
         data: const lgw.GlassThemeData.ios27(brightness: Brightness.dark),
         child: Surface(

@@ -225,6 +225,7 @@ impl AppCore {
             }
         }
         let mut builder = Client::builder()
+            .referer(false)
             .read_timeout(Duration::from_secs(45))
             .connect_timeout(Duration::from_secs(20))
             .user_agent("Mozilla/5.0 (Linux; Android 14) PrismX/1.0");
@@ -244,6 +245,8 @@ impl AppCore {
             return Ok(client.clone());
         }
         let client = Client::builder()
+            .no_proxy()
+            .referer(false)
             .read_timeout(Duration::from_secs(45))
             .connect_timeout(Duration::from_secs(20))
             .user_agent(douyin::MOBILE_SAFARI_UA)
@@ -260,6 +263,7 @@ impl AppCore {
             }
         }
         let mut builder = Client::builder()
+            .referer(false)
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
@@ -919,7 +923,7 @@ impl AppCore {
             self.db.upsert_task(&task).ok();
 
             match self
-                .stream_to_file(active_client, platform, &mut task, cancel_rx)
+                .stream_to_file(active_client, platform, attempt, &mut task, cancel_rx)
                 .await
             {
                 Ok(StreamOutcome::Completed) => {
@@ -1002,6 +1006,7 @@ impl AppCore {
         &self,
         client: &Client,
         platform: Platform,
+        attempt: usize,
         task: &mut DownloadTask,
         cancel_rx: &mut watch::Receiver<StopSignal>,
     ) -> Result<StreamOutcome> {
@@ -1021,15 +1026,25 @@ impl AppCore {
             .map(|m| m.len())
             .unwrap_or(0);
 
+        let request_url = if platform == Platform::Douyin
+            && attempt.is_multiple_of(2)
+            && task.media_url.contains("aweme.snssdk.com")
+            && task.media_url.contains("line=0")
+        {
+            task.media_url.replacen("line=0", "line=1", 1)
+        } else {
+            task.media_url.clone()
+        };
+
         #[cfg(target_os = "android")]
         log::info!(
             "PrismX downloading media url={} resume_from={}",
-            task.media_url,
+            request_url,
             existing_len
         );
 
         let (ua_opt, referer_opt) = media_request_headers(platform);
-        let mut req = client.get(&task.media_url);
+        let mut req = client.get(&request_url);
         if let Some(referer) = referer_opt {
             req = req.header("Referer", referer);
         }
@@ -1338,10 +1353,9 @@ fn detect_task_platform(task: &DownloadTask) -> Platform {
 
 fn media_request_headers(platform: Platform) -> (Option<&'static str>, Option<&'static str>) {
     match platform {
-        Platform::Douyin => (
-            Some(douyin::MOBILE_SAFARI_UA),
-            Some("https://www.iesdouyin.com/"),
-        ),
+        // Domestic Douyin CDN nodes (e.g. CMCC) reject unexpected Referer headers
+        // such as aweme.snssdk.com; send mobile UA with no Referer.
+        Platform::Douyin => (Some(douyin::MOBILE_SAFARI_UA), None),
         Platform::Instagram => (
             Some("Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"),
             None,

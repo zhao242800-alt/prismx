@@ -4,9 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:prism_ui/prism_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/update_service.dart';
 import '../src/rust/api/prismx_api.dart' as api;
@@ -104,8 +102,8 @@ class AppController extends ChangeNotifier {
   String? initError;
   String storageMoviesPath = 'Movies/PrismX';
   String storagePicturesPath = 'Pictures/PrismX';
-  String appVersionName = '1.2.0';
-  int appVersionCode = 3;
+  String appVersionName = '1.2.1';
+  int appVersionCode = 4;
   String appCacheDir = '';
   bool checkingUpdate = false;
   UpdateCheckResult? lastUpdateResult;
@@ -203,22 +201,22 @@ class AppController extends ChangeNotifier {
 
   Future<void> init() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final modeStr = prefs.getString(_prefThemeMode) ?? 'system';
+      final prefs = await _readUiPrefs();
+      final modeStr = prefs[_prefThemeMode] as String? ?? 'system';
       themeMode = switch (modeStr) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
         _ => ThemeMode.system,
       };
-      seedColorValue = prefs.getInt(_prefSeedColor) ?? 0xFF007AFF;
-      effectLevel = (prefs.getInt(_prefEffectLevel) ?? 2).clamp(0, 2);
-      final sortStr = prefs.getString(_prefHistorySortBy) ?? 'time';
+      seedColorValue = (prefs[_prefSeedColor] as num?)?.toInt() ?? 0xFF007AFF;
+      effectLevel = ((prefs[_prefEffectLevel] as num?)?.toInt() ?? 2).clamp(0, 2);
+      final sortStr = prefs[_prefHistorySortBy] as String? ?? 'time';
       historySortBy = switch (sortStr) {
         'name' => HistorySortBy.name,
         'platform' => HistorySortBy.platform,
         _ => HistorySortBy.time,
       };
-      historySortAscending = prefs.getBool(_prefHistorySortAsc) ?? false;
+      historySortAscending = prefs[_prefHistorySortAsc] == true;
 
       await RustLib.init();
 
@@ -244,7 +242,7 @@ class AppController extends ChangeNotifier {
       _eventSub?.cancel();
       _eventSub = api.subscribeEvents().listen(_handleTaskEvent);
 
-      notificationGranted = await Permission.notification.isGranted;
+      notificationGranted = await _checkNotificationPermission();
       await _loadLiveUpdateStatus();
       await _loadAppInfo();
 
@@ -519,11 +517,34 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>> _readUiPrefs() async {
+    try {
+      return await _channel.invokeMapMethod<String, dynamic>('getUiPrefs') ??
+          const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _writeUiPref(String key, Object value) async {
+    try {
+      await _channel.invokeMethod('setUiPref', {'key': key, 'value': value});
+    } catch (_) {}
+  }
+
+  Future<bool> _checkNotificationPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>('checkNotificationPermission') ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   Future<void> setThemeMode(ThemeMode mode) async {
     themeMode = mode;
     _notifySettings();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefThemeMode, switch (mode) {
+    await _writeUiPref(_prefThemeMode, switch (mode) {
       ThemeMode.light => 'light',
       ThemeMode.dark => 'dark',
       ThemeMode.system => 'system',
@@ -533,8 +554,7 @@ class AppController extends ChangeNotifier {
   Future<void> setSeedColor(int colorValue) async {
     seedColorValue = colorValue;
     _notifySettings();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_prefSeedColor, colorValue);
+    await _writeUiPref(_prefSeedColor, colorValue);
   }
 
   Future<void> setHistorySort({
@@ -548,13 +568,12 @@ class AppController extends ChangeNotifier {
     historySortAscending = nextAsc;
     _cachedSortedHistory = null;
     _notifyHistory();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefHistorySortBy, switch (nextSort) {
+    await _writeUiPref(_prefHistorySortBy, switch (nextSort) {
       HistorySortBy.name => 'name',
       HistorySortBy.platform => 'platform',
       HistorySortBy.time => 'time',
     });
-    await prefs.setBool(_prefHistorySortAsc, nextAsc);
+    await _writeUiPref(_prefHistorySortAsc, nextAsc);
   }
 
   Future<void> setEffectLevel(int level) async {
@@ -562,8 +581,7 @@ class AppController extends ChangeNotifier {
     if (effectLevel == clamped) return;
     effectLevel = clamped;
     _notifySettings();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_prefEffectLevel, clamped);
+    await _writeUiPref(_prefEffectLevel, clamped);
   }
 
   Future<void> _ensureDownloadService() async {
@@ -604,7 +622,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshNotificationPermission() async {
-    final granted = await Permission.notification.isGranted;
+    final granted = await _checkNotificationPermission();
     final liveChanged = await _loadLiveUpdateStatus();
     if (granted != notificationGranted || liveChanged) {
       notificationGranted = granted;
@@ -615,14 +633,18 @@ class AppController extends ChangeNotifier {
   Future<void> requestNotificationPermission({
     bool openSettingsIfDenied = false,
   }) async {
-    final res = await Permission.notification.request();
-    notificationGranted = res.isGranted;
-    _notifySettings();
-    if (!notificationGranted &&
-        openSettingsIfDenied &&
-        (res.isPermanentlyDenied || res.isRestricted)) {
-      await openAppSettings();
-    }
+    try {
+      final status = await _channel.invokeMethod<String>(
+        'requestNotificationPermission',
+      );
+      notificationGranted = status == 'granted';
+      _notifySettings();
+      if (!notificationGranted &&
+          openSettingsIfDenied &&
+          status == 'permanentlyDenied') {
+        await _channel.invokeMethod('openNotificationSettings');
+      }
+    } catch (_) {}
   }
 
   Future<void> checkClipboardForXUrl() async {

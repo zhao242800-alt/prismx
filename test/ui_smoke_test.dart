@@ -72,7 +72,7 @@ void main() {
 
     expect(find.text('关于与更新'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
-    expect(find.text('当前版本 v1.2.0'), findsOneWidget);
+    expect(find.text('当前版本 v1.2.1'), findsOneWidget);
     expect(find.text('项目主页'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

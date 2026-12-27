@@ -1,5 +1,23 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
+
+/// Builds a transparent edge-to-edge [SystemUiOverlayStyle] whose status bar
+/// icons and gesture navigation bar contrast against [brightness].
+SystemUiOverlayStyle prismSystemUiOverlayStyle(Brightness brightness) {
+  final isDark = brightness == Brightness.dark;
+  final iconBrightness = isDark ? Brightness.light : Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: const Color(0x00000000),
+    statusBarBrightness: brightness,
+    statusBarIconBrightness: iconBrightness,
+    systemStatusBarContrastEnforced: false,
+    systemNavigationBarColor: const Color(0x00000000),
+    systemNavigationBarDividerColor: const Color(0x00000000),
+    systemNavigationBarIconBrightness: iconBrightness,
+    systemNavigationBarContrastEnforced: false,
+  );
+}
 
 class PrismPageBar extends StatelessWidget implements PreferredSizeWidget {
   const PrismPageBar({
@@ -43,6 +61,7 @@ class PrismPageBar extends StatelessWidget implements PreferredSizeWidget {
               AppTextStyle.title2
                   .of(context, emphasized: true)
                   .copyWith(color: cs.onSurface),
+          systemOverlayStyle: prismSystemUiOverlayStyle(cs.brightness),
           actions: actions.isEmpty
               ? const []
               : genActions(actions, edge: AppBarActionEdge.container),
