@@ -1,0 +1,97 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK 37 & NDK 29
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Set up Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies & run tests
+        run: |
+          flutter pub get
+          flutter analyze lib test
+          flutter test
+
+      - name: Build release arm64-v8a APK
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Prepare APK and release notes
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          APK_NAME="PrismX-${TAG}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
+          BYTES=$(stat -c%s "${APK_NAME}")
+          MB=$(awk "BEGIN {printf \"%.2f\", ${BYTES}/1048576}")
+          SHA=$(sha256sum "${APK_NAME}" | awk '{print $1}')
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "size_mb=${MB}" >> "$GITHUB_OUTPUT"
+          echo "bytes=${BYTES}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK="${{ steps.meta.outputs.apk }}"
+          NOTES=$(cat <<EOF
+          ## PrismX ${TAG}
+
+          ### 安装包信息
+          - **文件**：\`${APK}\`
+          - **架构**：\`arm64-v8a\`（Android 7.0+ / \`minSdk 24\`）
+          - **签名**：debug keystore
+          - **大小**：${{ steps.meta.outputs.size_mb }} MB（${{ steps.meta.outputs.bytes }} bytes）
+          - **SHA-256**：\`${{ steps.meta.outputs.sha256 }}\`
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
+          else
+            gh release create "${TAG}" "${APK}" --title "PrismX ${TAG}" --notes "${NOTES}"
+          fi
