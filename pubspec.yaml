@@ -16,10 +16,10 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
-  sdk: ^3.14.4
+  sdk: ^3.14.0
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -34,6 +34,7 @@ dependencies:
     path: rust_builder
   flutter_rust_bridge: 2.13.0
   prism_ui: ^0.2.0
+  liquid_glass_widgets: ^1.33.0
   video_player: ^2.14.1
   permission_handler: ^13.1.1
   shared_preferences: ^2.5.6
@@ -55,8 +56,6 @@ dev_dependencies:
 # The following section is specific to Flutter packages.
 flutter:
   uses-material-design: false
-  shaders:
-    - shaders/live_liquid_glass.frag
 
   # To add assets to your application, add an assets section, like this:
   # assets:

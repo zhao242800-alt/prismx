@@ -168,4 +168,22 @@ abstract final class AppGlyphs {
     GlyphCircle(14.5, 9.5, 1.2, role: GlyphRole.line, solid: true),
     GlyphCircle(15.5, 14, 1.2, role: GlyphRole.line, solid: true),
   ]);
+
+  static const update = Glyph([
+    GlyphPath('M19.5 11.5a7.5 7.5 0 1 0-2.1 5.3'),
+    GlyphPolyline([
+      GlyphVertex(16, 11.5),
+      GlyphVertex(19.5, 11.5),
+      GlyphVertex(19.5, 8),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(12, 15.2),
+      GlyphVertex(12, 8.8),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(9.3, 11.4),
+      GlyphVertex(12, 8.8, 0.3),
+      GlyphVertex(14.7, 11.4),
+    ], role: GlyphRole.line),
+  ]);
 }

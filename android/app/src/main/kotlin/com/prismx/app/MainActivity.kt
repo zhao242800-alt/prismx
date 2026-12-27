@@ -156,6 +156,90 @@ class MainActivity : FlutterActivity() {
                     "openLiveUpdateSettings" -> {
                         result.success(SuperIslandHelper.openLiveUpdateSettings(this))
                     }
+                    "getAppInfo" -> {
+                        try {
+                            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                pkgInfo.longVersionCode
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pkgInfo.versionCode.toLong()
+                            }
+                            result.success(
+                                mapOf(
+                                    "versionName" to (pkgInfo.versionName ?: ""),
+                                    "versionCode" to versionCode,
+                                    "cacheDir" to cacheDir.absolutePath
+                                )
+                            )
+                        } catch (t: Throwable) {
+                            result.error("APP_INFO_FAILED", t.message, null)
+                        }
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isBlank()) {
+                            result.error("INVALID_URL", "URL is empty", null)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (t: Throwable) {
+                                result.error("OPEN_URL_FAILED", t.message, null)
+                            }
+                        }
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val file = File(path)
+                        if (path.isBlank() || !file.exists()) {
+                            result.error("NOT_FOUND", "APK file not found", null)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            try {
+                                val settingsIntent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(settingsIntent)
+                            } catch (_: Throwable) {
+                            }
+                            result.success("NEED_PERMISSION")
+                        } else {
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "$packageName.fileprovider",
+                                    file
+                                )
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    )
+                                }
+                                startActivity(intent)
+                                result.success("OK")
+                            } catch (t: Throwable) {
+                                result.error("INSTALL_FAILED", t.message, null)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }

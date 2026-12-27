@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/update_service.dart';
 import '../src/rust/api/prismx_api.dart' as api;
 import '../src/rust/core/models.dart';
 import '../src/rust/frb_generated.dart';
@@ -102,6 +104,11 @@ class AppController extends ChangeNotifier {
   String? initError;
   String storageMoviesPath = 'Movies/PrismX';
   String storagePicturesPath = 'Pictures/PrismX';
+  String appVersionName = '1.2.0';
+  int appVersionCode = 3;
+  String appCacheDir = '';
+  bool checkingUpdate = false;
+  UpdateCheckResult? lastUpdateResult;
 
   List<DownloadTask> activeTasks = const [];
   List<DownloadTask> historyTasks = const [];
@@ -239,6 +246,7 @@ class AppController extends ChangeNotifier {
 
       notificationGranted = await Permission.notification.isGranted;
       await _loadLiveUpdateStatus();
+      await _loadAppInfo();
 
       initialized = true;
       _notifySettings();
@@ -629,6 +637,99 @@ class AppController extends ChangeNotifier {
         _notifyTasks();
       }
     } catch (_) {}
+  }
+
+  Future<void> _loadAppInfo() async {
+    try {
+      final info = await _channel.invokeMapMethod<String, dynamic>(
+        'getAppInfo',
+      );
+      if (info == null) return;
+      final name = (info['versionName'] as String? ?? '').trim();
+      final code = (info['versionCode'] as num?)?.toInt();
+      final cache = (info['cacheDir'] as String? ?? '').trim();
+      if (name.isNotEmpty) appVersionName = name;
+      if (code != null && code > 0) appVersionCode = code;
+      if (cache.isNotEmpty) appCacheDir = cache;
+    } catch (_) {}
+  }
+
+  Future<UpdateCheckResult?> checkForUpdates() async {
+    if (checkingUpdate) return null;
+    checkingUpdate = true;
+    _notifySettings();
+    try {
+      final result = await UpdateService.checkLatestRelease(
+        currentVersion: appVersionName,
+        proxyUrl: settings.proxyUrl,
+      );
+      lastUpdateResult = result;
+      if (!result.hasUpdate) {
+        onBanner?.call(
+          '当前已是最新版本 (v${result.currentVersion})',
+          BannerLevel.success,
+        );
+      }
+      return result;
+    } catch (e) {
+      final msg = e is HttpException
+          ? e.message
+          : e is FormatException
+          ? e.message
+          : '$e';
+      onBanner?.call('检查更新失败：$msg', BannerLevel.error);
+      return null;
+    } finally {
+      checkingUpdate = false;
+      _notifySettings();
+    }
+  }
+
+  Future<File> downloadUpdateApk(
+    AppReleaseInfo release, {
+    void Function(int received, int total)? onProgress,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    final url = release.apkDownloadUrl;
+    if (url == null || url.isEmpty) {
+      throw const HttpException('该版本未提供 APK 安装包');
+    }
+    final dir = appCacheDir.isNotEmpty ? appCacheDir : Directory.systemTemp.path;
+    final name =
+        (release.apkFileName != null && release.apkFileName!.isNotEmpty)
+        ? release.apkFileName!
+        : 'PrismX-${release.tagName}.apk';
+    return UpdateService.downloadApk(
+      url: url,
+      cacheDir: dir,
+      fileName: name,
+      proxyUrl: settings.proxyUrl,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<String> installApk(String apkPath) async {
+    try {
+      final res = await _channel.invokeMethod<String>('installApk', {
+        'path': apkPath,
+      });
+      if (res == 'NEED_PERMISSION') {
+        onBanner?.call('请开启「允许安装未知应用」后再次点击安装', BannerLevel.warning);
+      }
+      return res ?? 'OK';
+    } catch (e) {
+      onBanner?.call('无法调起安装程序：$e', BannerLevel.error);
+      return 'ERROR';
+    }
+  }
+
+  Future<void> openExternalUrl(String url) async {
+    try {
+      await _channel.invokeMethod('openUrl', {'url': url});
+    } catch (e) {
+      onBanner?.call('打开链接失败：$e', BannerLevel.error);
+    }
   }
 
   void dismissClipboardPrompt() {

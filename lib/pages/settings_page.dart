@@ -1,14 +1,27 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../icons.dart';
+import '../services/update_service.dart';
 import '../state/app_controller.dart';
+import '../utils/formatters.dart';
 import '../widgets/prism_page_bar.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, required this.controller});
 
   final AppController controller;
+
+  Future<void> _handleCheckUpdate(BuildContext context) async {
+    final result = await controller.checkForUpdates();
+    if (result == null || !result.hasUpdate || !context.mounted) return;
+    await showFloatingDialog<void>(
+      context: context,
+      child: _UpdateDialog(controller: controller, result: result),
+    );
+  }
 
   Future<void> _editTextDialog(
     BuildContext context, {
@@ -533,6 +546,67 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
           ),
+
+          const SizedBox(height: 18),
+          _SectionLabel('关于与更新'),
+          Card(
+            radius: 18,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                Card(
+                  fill: const Color(0x00000000),
+                  padding: EdgeInsets.zero,
+                  onPressed: ctrl.checkingUpdate
+                      ? null
+                      : () => _handleCheckUpdate(context),
+                  child: ListRow(
+                    leading: const GlyphBadge(
+                      glyph: AppGlyphs.update,
+                      tone: GlyphTone.data,
+                    ),
+                    title: const Text('检查更新'),
+                    subtitle: Text(
+                      ctrl.lastUpdateResult != null &&
+                              ctrl.lastUpdateResult!.hasUpdate
+                          ? '当前 v${ctrl.appVersionName} · 发现新版本 v${ctrl.lastUpdateResult!.release.version}'
+                          : '当前版本 v${ctrl.appVersionName}',
+                    ),
+                    trailing: ctrl.checkingUpdate
+                        ? const ActivityIndicator()
+                        : Text(
+                            ctrl.lastUpdateResult == null
+                                ? '检查'
+                                : ctrl.lastUpdateResult!.hasUpdate
+                                ? '有新版本'
+                                : '已是最新',
+                            style: AppTextStyle.caption1
+                                .of(context, emphasized: true)
+                                .copyWith(
+                                  color: ctrl.lastUpdateResult?.hasUpdate == true
+                                      ? cs.primary
+                                      : cs.onSurfaceVariant,
+                                ),
+                          ),
+                  ),
+                ),
+                const Divider(height: 1),
+                Card(
+                  fill: const Color(0x00000000),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => ctrl.openExternalUrl(UpdateService.repoUrl),
+                  child: const ListRow(
+                    leading: GlyphBadge(
+                      glyph: AppGlyphs.link,
+                      tone: GlyphTone.connection,
+                    ),
+                    title: Text('项目主页'),
+                    subtitle: Text('GitHub · zhao242800-alt/prismx'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -617,6 +691,201 @@ class _SectionLabel extends StatelessWidget {
         style: AppTextStyle.subheadline
             .of(context, emphasized: true)
             .copyWith(color: context.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+class _UpdateDialog extends StatefulWidget {
+  const _UpdateDialog({
+    required this.controller,
+    required this.result,
+  });
+
+  final AppController controller;
+  final UpdateCheckResult result;
+
+  @override
+  State<_UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<_UpdateDialog> {
+  bool _downloading = false;
+  int _received = 0;
+  int _total = 0;
+  String? _downloadedPath;
+  String? _error;
+  UpdateCancelToken? _cancelToken;
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _startDownload() async {
+    if (_downloading) return;
+    final token = UpdateCancelToken();
+    setState(() {
+      _downloading = true;
+      _received = 0;
+      _total = widget.result.release.apkSize;
+      _error = null;
+      _cancelToken = token;
+    });
+    try {
+      final file = await widget.controller.downloadUpdateApk(
+        widget.result.release,
+        cancelToken: token,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _received = received;
+            if (total > 0) _total = total;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _downloadedPath = file.path;
+        _cancelToken = null;
+      });
+      await widget.controller.installApk(file.path);
+    } on UpdateCancelledException {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _cancelToken = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is HttpException ? e.message : '$e';
+      setState(() {
+        _downloading = false;
+        _cancelToken = null;
+        _error = msg;
+      });
+    }
+  }
+
+  void _cancelDownload() {
+    _cancelToken?.cancel();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final release = widget.result.release;
+    final hasApk =
+        release.apkDownloadUrl != null && release.apkDownloadUrl!.isNotEmpty;
+    final progress = _total > 0 ? (_received / _total).clamp(0.0, 1.0) : 0.0;
+    final pct = (progress * 100).round();
+
+    final actions = <Widget>[
+      if (_downloading)
+        TextButton(
+          onPressed: _cancelDownload,
+          child: const Text('取消下载'),
+        )
+      else ...[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('稍后再说'),
+        ),
+        TextButton(
+          onPressed: () => widget.controller.openExternalUrl(release.htmlUrl),
+          child: const Text('前往发布页'),
+        ),
+        if (_downloadedPath != null)
+          TextButton(
+            onPressed: () => widget.controller.installApk(_downloadedPath!),
+            child: const Text('立即安装'),
+          )
+        else if (hasApk)
+          TextButton(
+            onPressed: _startDownload,
+            child: const Text('下载更新'),
+          ),
+      ],
+    ];
+
+    return Center(
+      child: AlertDialog(
+        title: '发现新版本 v${release.version}',
+        actions: actions,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '当前 v${widget.result.currentVersion} → 最新 v${release.version}'
+              '${release.apkSize > 0 ? ' · ${formatBytes(release.apkSize)}' : ''}',
+              style: AppTextStyle.caption1
+                  .of(context, emphasized: true)
+                  .copyWith(color: cs.primary),
+            ),
+            if (release.body.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: SingleChildScrollView(
+                  child: Text(
+                    release.body,
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(color: cs.onSurfaceVariant),
+                  ),
+                ),
+              ),
+            ],
+            if (_downloading) ...[
+              const SizedBox(height: 14),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: SizedBox(
+                  height: 6,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color: cs.onSurface.withValues(alpha: 0.14)),
+                      FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: _total > 0 ? progress : 0.25,
+                        child: ColoredBox(color: cs.primary),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _total > 0
+                    ? '正在下载安装包… $pct% (${formatBytes(_received)} / ${formatBytes(_total)})'
+                    : '正在下载安装包… ${formatBytes(_received)}',
+                style: AppTextStyle.caption2
+                    .of(context)
+                    .copyWith(color: cs.onSurfaceVariant),
+              ),
+            ] else if (_downloadedPath != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                '安装包已下载完成，点击「立即安装」即可升级。',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: cs.primary),
+              ),
+            ] else if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                '下载失败：$_error',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: cs.error),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
